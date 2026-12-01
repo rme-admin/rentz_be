@@ -6,3 +6,7 @@ public/uploads/*
 !public/uploads/.gitkeep
 public/products/*
 !public/products/.gitkeep
+
+# AppSail bundle assembled in CI (only app-config.json is tracked)
+appsail-nodejs/*
+!appsail-nodejs/app-config.json

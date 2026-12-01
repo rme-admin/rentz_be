@@ -25,12 +25,15 @@ app.use(
     crossOriginResourcePolicy: { policy: "cross-origin" },
   })
 );
-app.use(
-  cors({
-    origin: env.CORS_ORIGIN.split(",").map((s) => s.trim()),
-    credentials: true,
-  })
-);
+// On Catalyst AppSail the gateway adds CORS headers (Authorized Domains); adding them here too duplicates them
+if (!env.ON_APPSAIL) {
+  app.use(
+    cors({
+      origin: env.CORS_ORIGIN.split(",").map((s) => s.trim()),
+      credentials: true,
+    })
+  );
+}
 app.use(express.json({ limit: "60mb" }));
 app.use(morgan(env.NODE_ENV === "development" ? "dev" : "combined"));
 app.use("/public", express.static(path.resolve(process.cwd(), "public")));
