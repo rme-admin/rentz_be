@@ -1,0 +1,65 @@
+import express from "express";
+import path from "path";
+import cors from "cors";
+import helmet from "helmet";
+import morgan from "morgan";
+import { env } from "./config/env";
+import { errorHandler } from "./middleware/errorHandler";
+
+import authRoutes from "./routes/auth.routes";
+import itemsRoutes from "./routes/items.routes";
+import rentalsRoutes from "./routes/rentals.routes";
+import usersRoutes from "./routes/users.routes";
+import wishlistRoutes from "./routes/wishlist.routes";
+import hubsRoutes from "./routes/hubs.routes";
+import categoriesRoutes from "./routes/categories.routes";
+import configRoutes from "./routes/config.routes";
+import enquiriesRoutes from "./routes/enquiries.routes";
+import paymentsRoutes from "./routes/payments.routes";
+import uploadsRoutes from "./routes/uploads.routes";
+
+const app = express();
+
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" },
+  })
+);
+app.use(
+  cors({
+    origin: env.CORS_ORIGIN.split(",").map((s) => s.trim()),
+    credentials: true,
+  })
+);
+app.use(express.json({ limit: "60mb" }));
+app.use(morgan(env.NODE_ENV === "development" ? "dev" : "combined"));
+app.use("/public", express.static(path.resolve(process.cwd(), "public")));
+app.use("/uploads", express.static(path.resolve(process.cwd(), "public", "uploads")));
+
+app.get("/health", (_req, res) => {
+  res.json({
+    status: "ok",
+    service: "rentz-be",
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.use("/api/auth", authRoutes);
+app.use("/api/items", itemsRoutes);
+app.use("/api/rentals", rentalsRoutes);
+app.use("/api/users", usersRoutes);
+app.use("/api/wishlist", wishlistRoutes);
+app.use("/api/hubs", hubsRoutes);
+app.use("/api/categories", categoriesRoutes);
+app.use("/api/config", configRoutes);
+app.use("/api/enquiries", enquiriesRoutes);
+app.use("/api/payments", paymentsRoutes);
+app.use("/api/uploads", uploadsRoutes);
+
+app.use((_req, res) => {
+  res.status(404).json({ error: "Route not found" });
+});
+
+app.use(errorHandler);
+
+export default app;

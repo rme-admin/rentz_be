@@ -1,0 +1,8 @@
+node_modules
+dist
+.env
+/generated/prisma
+public/uploads/*
+!public/uploads/.gitkeep
+public/products/*
+!public/products/.gitkeep

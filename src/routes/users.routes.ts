@@ -1,0 +1,185 @@
+import { Router } from "express";
+import bcrypt from "bcryptjs";
+import { z } from "zod";
+import { prisma } from "../config/prisma";
+import { requireAuth, requireRole } from "../middleware/auth";
+import { AppError } from "../middleware/errorHandler";
+import { serializeUser } from "../utils/serializers";
+
+const router = Router();
+
+const createUserSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(4).optional(),
+  firstName: z.string().min(1),
+  lastName: z.string().min(1),
+  phone: z.string().min(5),
+  address: z.string().min(1),
+  status: z.enum(["Student", "Employed", "Self-Employed", "Other"]).default("Employed"),
+  gender: z.enum(["Male", "Female", "Other"]).default("Other"),
+  role: z.enum(["renter", "owner", "admin"]).default("renter"),
+  isVerified: z.boolean().optional(),
+});
+
+router.get("/", requireAuth, requireRole("admin"), async (_req, res) => {
+  const users = await prisma.user.findMany({ orderBy: { createdAt: "desc" } });
+  res.json({ users: users.map(serializeUser) });
+});
+
+router.get("/:id", requireAuth, async (req, res) => {
+  const id = String(req.params.id);
+  if (req.user!.id !== id && req.user!.role !== "admin") {
+    throw new AppError("Not authorized", 403);
+  }
+  const user = await prisma.user.findUnique({ where: { id } });
+  if (!user) {
+    throw new AppError("User not found", 404);
+  }
+  res.json({ user: serializeUser(user) });
+});
+
+router.post("/", requireAuth, requireRole("admin"), async (req, res) => {
+  const data = createUserSchema.parse(req.body);
+  const passwordHash = await bcrypt.hash(data.password || "password123", 10);
+
+  const isProvider = data.role === "owner" || data.isVerified !== undefined;
+  const user = await prisma.user.create({
+    data: {
+      id: isProvider ? `user-provider-${Date.now()}` : `user-${Date.now()}`,
+      email: data.email.toLowerCase().trim(),
+      passwordHash,
+      firstName: data.firstName,
+      lastName: data.lastName,
+      phone: data.phone,
+      address: data.address,
+      status: data.status,
+      gender: data.gender,
+      role: data.role,
+      isEmailVerified: true,
+      isActive: true,
+      ownerKycStatus: isProvider
+        ? data.isVerified
+          ? "APPROVED"
+          : "PENDING"
+        : "NOT_APPLIED",
+      kycDocuments: isProvider
+        ? [
+            {
+              idType: "Aadhaar Card",
+              idNumber: "9988 7766 5544",
+              documentUrl:
+                "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=60",
+              submittedAt: new Date().toISOString(),
+            },
+          ]
+        : [],
+    },
+  });
+
+  res.status(201).json({ user: serializeUser(user) });
+});
+
+router.put("/:id", requireAuth, async (req, res) => {
+  const id = String(req.params.id);
+  if (req.user!.id !== id && req.user!.role !== "admin") {
+    throw new AppError("Not authorized", 403);
+  }
+
+  const data = createUserSchema.partial().parse(req.body);
+  const updated = await prisma.user.update({
+    where: { id },
+    data: {
+      ...(data.firstName !== undefined && { firstName: data.firstName }),
+      ...(data.lastName !== undefined && { lastName: data.lastName }),
+      ...(data.phone !== undefined && { phone: data.phone }),
+      ...(data.address !== undefined && { address: data.address }),
+      ...(data.status !== undefined && { status: data.status }),
+      ...(data.gender !== undefined && { gender: data.gender }),
+      ...(req.user!.role === "admin" && data.role !== undefined && { role: data.role }),
+    },
+  });
+
+  res.json({ user: serializeUser(updated) });
+});
+
+router.delete("/:id", requireAuth, requireRole("admin"), async (req, res) => {
+  const id = String(req.params.id);
+  await prisma.user.delete({ where: { id } });
+  res.json({ success: true });
+});
+
+router.patch("/:id/toggle-active", requireAuth, requireRole("admin"), async (req, res) => {
+  const id = String(req.params.id);
+  const existing = await prisma.user.findUnique({ where: { id } });
+  if (!existing) {
+    throw new AppError("User not found", 404);
+  }
+  const updated = await prisma.user.update({
+    where: { id },
+    data: { isActive: !existing.isActive },
+  });
+  res.json({ user: serializeUser(updated) });
+});
+
+router.patch("/:id/password", requireAuth, async (req, res) => {
+  const id = String(req.params.id);
+  if (req.user!.id !== id && req.user!.role !== "admin") {
+    throw new AppError("Not authorized", 403);
+  }
+  const { newPassword } = z.object({ newPassword: z.string().min(4) }).parse(req.body);
+  const passwordHash = await bcrypt.hash(newPassword, 10);
+  await prisma.user.update({ where: { id }, data: { passwordHash } });
+  res.json({ success: true });
+});
+
+router.post("/kyc/submit", requireAuth, async (req, res) => {
+  const { documents } = z
+    .object({
+      documents: z.array(
+        z.object({
+          idType: z.string(),
+          idNumber: z.string(),
+          documentUrl: z.string(),
+          submittedAt: z.string().optional(),
+        })
+      ),
+    })
+    .parse(req.body);
+
+  const stampedDocs = documents.map((d) => ({
+    ...d,
+    submittedAt: d.submittedAt || new Date().toISOString(),
+  }));
+
+  const updated = await prisma.user.update({
+    where: { id: req.user!.id },
+    data: {
+      ownerKycStatus: "PENDING",
+      kycDocuments: stampedDocs,
+    },
+  });
+
+  res.json({ user: serializeUser(updated) });
+});
+
+router.patch("/:id/kyc/review", requireAuth, requireRole("admin"), async (req, res) => {
+  const id = String(req.params.id);
+  const { status } = z.object({ status: z.enum(["APPROVED", "REJECTED"]) }).parse(req.body);
+
+  const existing = await prisma.user.findUnique({ where: { id } });
+  if (!existing) {
+    throw new AppError("User not found", 404);
+  }
+
+  const updated = await prisma.user.update({
+    where: { id },
+    data: {
+      ownerKycStatus: status,
+      role: status === "APPROVED" ? "owner" : existing.role,
+    },
+  });
+
+  res.json({ user: serializeUser(updated) });
+});
+
+export default router;

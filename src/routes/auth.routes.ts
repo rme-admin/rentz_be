@@ -1,0 +1,323 @@
+import { Router, Request } from "express";
+import bcrypt from "bcryptjs";
+import { z } from "zod";
+import { prisma } from "../config/prisma";
+import { env } from "../config/env";
+import {
+  generateRefreshToken,
+  hashRefreshToken,
+  parseDeviceName,
+  requireAuth,
+  signAccessToken,
+} from "../middleware/auth";
+import { AppError } from "../middleware/errorHandler";
+import { serializeUser } from "../utils/serializers";
+import { sendEmail, sendWelcomeEmail } from "../services/email.service";
+
+const passwordResetCodes = new Map<string, { code: string; expiresAt: number }>();
+import type { User } from "../../generated/prisma/client";
+
+const router = Router();
+
+const loginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().optional(),
+  deviceName: z.string().optional(),
+});
+
+const registerSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(4).optional(),
+  firstName: z.string().min(1),
+  lastName: z.string().min(1),
+  phone: z.string().min(5),
+  address: z.string().min(1),
+  status: z.enum(["Student", "Employed", "Self-Employed", "Other"]).default("Employed"),
+  gender: z.enum(["Male", "Female", "Other"]).default("Other"),
+  role: z.enum(["renter", "owner"]).default("renter"),
+  deviceName: z.string().optional(),
+});
+
+async function createDeviceSession(user: User, req: Request, customDeviceName?: string) {
+  const refreshToken = generateRefreshToken();
+  const refreshTokenHash = hashRefreshToken(refreshToken);
+  const expiresAt = new Date(
+    Date.now() + env.REFRESH_TOKEN_EXPIRES_DAYS * 24 * 60 * 60 * 1000
+  );
+  const userAgent = req.headers["user-agent"] || "";
+  const ipAddress =
+    (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ||
+    req.socket.remoteAddress ||
+    "unknown";
+
+  const session = await prisma.session.create({
+    data: {
+      userId: user.id,
+      refreshTokenHash,
+      deviceName: customDeviceName || parseDeviceName(userAgent),
+      userAgent,
+      ipAddress,
+      expiresAt,
+    },
+  });
+
+  const accessToken = signAccessToken(user, session.id);
+
+  return {
+    accessToken,
+    refreshToken,
+    sessionId: session.id,
+    expiresAt: session.expiresAt.toISOString(),
+  };
+}
+
+router.post("/login", async (req, res) => {
+  const { email, password, deviceName } = loginSchema.parse(req.body);
+  const normalizedEmail = email.toLowerCase().trim();
+
+  if (!password) {
+    throw new AppError("Password is required", 400);
+  }
+
+  const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+  if (!user || !user.passwordHash) {
+    throw new AppError("Invalid email or password", 401);
+  }
+
+  if (!user.isActive) {
+    throw new AppError("Account is deactivated. Contact support.", 403);
+  }
+
+  const valid = await bcrypt.compare(password, user.passwordHash);
+  if (!valid) {
+    throw new AppError("Invalid email or password", 401);
+  }
+
+  const tokens = await createDeviceSession(user, req, deviceName);
+  res.json({
+    user: serializeUser(user),
+    token: tokens.accessToken,
+    ...tokens,
+  });
+});
+
+router.post("/google", async (req, res) => {
+  const user = await prisma.user.findUnique({
+    where: { email: "arjun.sharma@example.com" },
+  });
+  if (!user) {
+    throw new AppError("Demo Google user not found. Run seed script.", 404);
+  }
+  const tokens = await createDeviceSession(user, req);
+  res.json({
+    user: serializeUser(user),
+    token: tokens.accessToken,
+    ...tokens,
+  });
+});
+
+router.post("/register", async (req, res) => {
+  const data = registerSchema.parse(req.body);
+  const normalizedEmail = data.email.toLowerCase().trim();
+
+  const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+  if (existing) {
+    throw new AppError("An account with this email already exists", 409);
+  }
+
+  const passwordHash = data.password ? await bcrypt.hash(data.password, 10) : null;
+  const user = await prisma.user.create({
+    data: {
+      id: `user-${Date.now()}`,
+      email: normalizedEmail,
+      passwordHash,
+      firstName: data.firstName,
+      lastName: data.lastName,
+      phone: data.phone,
+      address: data.address,
+      status: data.status,
+      gender: data.gender,
+      role: data.role,
+      isEmailVerified: true,
+      isActive: true,
+      ownerKycStatus: "NOT_APPLIED",
+      kycDocuments: [],
+    },
+  });
+
+  // Fire-and-forget welcome email via Zoho SMTP (if configured in DB)
+  sendWelcomeEmail(user.email, `${user.firstName} ${user.lastName}`).catch(() => {});
+
+  const tokens = await createDeviceSession(user, req, data.deviceName);
+  res.status(201).json({
+    user: serializeUser(user),
+    token: tokens.accessToken,
+    ...tokens,
+  });
+});
+
+router.post("/refresh", async (req, res) => {
+  const { refreshToken } = z.object({ refreshToken: z.string().min(1) }).parse(req.body);
+  const tokenHash = hashRefreshToken(refreshToken);
+
+  const session = await prisma.session.findUnique({
+    where: { refreshTokenHash: tokenHash },
+    include: { user: true },
+  });
+
+  if (!session || session.revokedAt !== null || session.expiresAt < new Date()) {
+    throw new AppError("Invalid or expired refresh token", 401);
+  }
+
+  if (!session.user.isActive) {
+    throw new AppError("Account is deactivated", 403);
+  }
+
+  // Rotate refresh token on use for security while keeping same device session
+  const newRefreshToken = generateRefreshToken();
+  const newRefreshTokenHash = hashRefreshToken(newRefreshToken);
+  const newExpiresAt = new Date(
+    Date.now() + env.REFRESH_TOKEN_EXPIRES_DAYS * 24 * 60 * 60 * 1000
+  );
+
+  await prisma.session.update({
+    where: { id: session.id },
+    data: {
+      refreshTokenHash: newRefreshTokenHash,
+      expiresAt: newExpiresAt,
+      lastUsedAt: new Date(),
+    },
+  });
+
+  const accessToken = signAccessToken(session.user, session.id);
+
+  res.json({
+    user: serializeUser(session.user),
+    token: accessToken,
+    accessToken,
+    refreshToken: newRefreshToken,
+    sessionId: session.id,
+    expiresAt: newExpiresAt.toISOString(),
+  });
+});
+
+router.post("/logout", requireAuth, async (req, res) => {
+  if (req.sessionId) {
+    await prisma.session.updateMany({
+      where: { id: req.sessionId, userId: req.user!.id },
+      data: { revokedAt: new Date() },
+    });
+  }
+  res.json({ success: true });
+});
+
+router.post("/logout-all", requireAuth, async (req, res) => {
+  await prisma.session.updateMany({
+    where: { userId: req.user!.id, revokedAt: null },
+    data: { revokedAt: new Date() },
+  });
+  res.json({ success: true });
+});
+
+router.get("/sessions", requireAuth, async (req, res) => {
+  const sessions = await prisma.session.findMany({
+    where: {
+      userId: req.user!.id,
+      revokedAt: null,
+      expiresAt: { gt: new Date() },
+    },
+    orderBy: { lastUsedAt: "desc" },
+    select: {
+      id: true,
+      deviceName: true,
+      ipAddress: true,
+      lastUsedAt: true,
+      createdAt: true,
+      expiresAt: true,
+    },
+  });
+
+  res.json({
+    sessions: sessions.map((s) => ({
+      ...s,
+      isCurrent: s.id === req.sessionId,
+      lastUsedAt: s.lastUsedAt.toISOString(),
+      createdAt: s.createdAt.toISOString(),
+      expiresAt: s.expiresAt.toISOString(),
+    })),
+  });
+});
+
+router.delete("/sessions/:sessionId", requireAuth, async (req, res) => {
+  const sessionId = String(req.params.sessionId);
+  await prisma.session.updateMany({
+    where: { id: sessionId, userId: req.user!.id },
+    data: { revokedAt: new Date() },
+  });
+  res.json({ success: true });
+});
+
+router.post("/forgot-password", async (req, res) => {
+  const { email } = z.object({ email: z.string().email() }).parse(req.body);
+  const normalizedEmail = email.toLowerCase().trim();
+  const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+
+  if (user && user.isActive) {
+    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    passwordResetCodes.set(normalizedEmail, {
+      code,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    });
+    await sendEmail({
+      to: normalizedEmail,
+      subject: "RentZ Password Reset Code",
+      html: `<p>Your RentZ password reset code is <strong>${code}</strong>. It expires in 15 minutes.</p>`,
+      text: `Your RentZ password reset code is ${code}. It expires in 15 minutes.`,
+    });
+  }
+
+  res.json({
+    ok: true,
+    message: "If an account exists for this email, a 6-digit reset code has been sent.",
+  });
+});
+
+router.post("/reset-password", async (req, res) => {
+  const { email, code, newPassword } = z
+    .object({
+      email: z.string().email(),
+      code: z.string().min(4),
+      newPassword: z.string().min(6),
+    })
+    .parse(req.body);
+
+  const normalizedEmail = email.toLowerCase().trim();
+  const entry = passwordResetCodes.get(normalizedEmail);
+  if (!entry || entry.expiresAt < Date.now() || entry.code !== code.trim()) {
+    throw new AppError("Invalid or expired reset code", 400);
+  }
+
+  const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+  if (!user) {
+    throw new AppError("Account not found", 404);
+  }
+
+  const passwordHash = await bcrypt.hash(newPassword, 10);
+  await prisma.user.update({
+    where: { id: user.id },
+    data: { passwordHash },
+  });
+  await prisma.session.updateMany({
+    where: { userId: user.id, revokedAt: null },
+    data: { revokedAt: new Date() },
+  });
+  passwordResetCodes.delete(normalizedEmail);
+
+  res.json({ ok: true, message: "Password updated successfully. Please sign in." });
+});
+
+router.get("/me", requireAuth, (req, res) => {
+  res.json({ user: serializeUser(req.user!), sessionId: req.sessionId });
+});
+
+export default router;

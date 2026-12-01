@@ -1,0 +1,252 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+enum UserRole {
+  renter
+  owner
+  admin
+}
+
+enum KycStatus {
+  NOT_APPLIED
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum ItemStatus {
+  active
+  pending_approval
+  rejected
+  inactive
+}
+
+enum RentalStatus {
+  PENDING_APPROVAL
+  REJECTED
+  APPROVED_AWAITING_PAYMENT
+  ACTIVE
+  RETURN_REQUESTED
+  COMPLETED
+}
+
+model User {
+  id              String          @id @default(cuid())
+  email           String          @unique
+  passwordHash    String?
+  firstName       String
+  lastName        String
+  phone           String
+  address         String          @db.Text
+  status          String          @default("Employed")
+  gender          String          @default("Other")
+  role            UserRole        @default(renter)
+  isEmailVerified Boolean         @default(true)
+  isActive        Boolean         @default(true)
+  ownerKycStatus  KycStatus       @default(NOT_APPLIED)
+  kycDocuments    Json            @default("[]")
+  rating          Float           @default(4.8)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  items           Item[]
+  rentalRequests  RentalRequest[]
+  wishlistItems   WishlistItem[]
+  sessions        Session[]
+
+  @@map("users")
+}
+
+model Session {
+  id               String    @id @default(cuid())
+  userId           String
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokenHash String    @unique
+  deviceName       String    @default("Web Browser")
+  userAgent        String?   @db.Text
+  ipAddress        String?
+  expiresAt        DateTime
+  lastUsedAt       DateTime  @default(now())
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model PickupHub {
+  id        String          @id @default(cuid())
+  name      String
+  address   String          @db.Text
+  timings   String
+  phone     String?
+  city      String?
+  isActive  Boolean         @default(true)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+
+  items     ItemPickupHub[]
+
+  @@map("pickup_hubs")
+}
+
+model ProductCategory {
+  id        String   @id @default(cuid())
+  name      String
+  parentId  String?
+  slug      String   @unique
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("product_categories")
+}
+
+model Item {
+  id                  String          @id @default(cuid())
+  slug                String          @unique
+  title               String
+  category            String
+  keywords            Json            @default("[]")
+  description         String          @db.Text
+  images              Json            @default("[]")
+  rates               Json
+  safetyDeposit       Float
+  lateFeeDailyPercent Float           @default(1.5)
+  lateFeePerDay       Float
+  stock               Int             @default(1)
+  rating              Float           @default(5.0)
+  reviewCount         Int             @default(0)
+  condition           String          @default("Like New")
+  fulfillment         String          @default("both")
+  hasHomeDelivery     Boolean         @default(true)
+  isOfficialFleet     Boolean         @default(false)
+  status              ItemStatus      @default(active)
+  deliveryFeeRange    Json
+  specifications      Json            @default("[]")
+  idRequirements      Json
+  ownerId             String
+  owner               User            @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  ownerLocation       String
+  ownerPhone          String?
+  featured            Boolean         @default(false)
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+
+  pickupHubs          ItemPickupHub[]
+  rentalRequests      RentalRequest[]
+  wishlistItems       WishlistItem[]
+
+  @@index([category])
+  @@index([status])
+  @@index([ownerId])
+  @@map("items")
+}
+
+model ItemPickupHub {
+  itemId String
+  hubId  String
+  item   Item      @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  hub    PickupHub @relation(fields: [hubId], references: [id], onDelete: Cascade)
+
+  @@id([itemId, hubId])
+  @@map("item_pickup_hubs")
+}
+
+model RentalRequest {
+  id                   String       @id
+  itemId               String
+  item                 Item         @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  itemSnapshot         Json
+  renterId             String
+  renter               User         @relation(fields: [renterId], references: [id], onDelete: Cascade)
+  submittedIdProofs    Json         @default("[]")
+  liveSelfieUrl        String?      @db.LongText
+  fulfillmentChosen    String
+  deliveryAddress      String?      @db.Text
+  selectedPickupHub    Json?
+  deliveryFeeRange     Json
+  finalizedDeliveryFee Float        @default(0)
+  duration             Json
+  financials           Json
+  status               RentalStatus @default(PENDING_APPROVAL)
+  rejectionReason      String?      @db.Text
+  agreement            Json
+  payment              Json
+  invoice              Json?
+  returnDetails        Json?
+  simulatedExtraDays   Int          @default(0)
+  quantity             Int          @default(1)
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+
+  @@index([renterId])
+  @@index([itemId])
+  @@index([status])
+  @@map("rental_requests")
+}
+
+model WishlistItem {
+  id                  String   @id @default(cuid())
+  userId              String
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  itemId              String
+  item                Item     @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  quantity            Int      @default(1)
+  startDate           String?
+  endDate             String?
+  rateTier            String?
+  fulfillmentChosen   String?
+  selectedPickupHubId String?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@unique([userId, itemId])
+  @@map("wishlist_items")
+}
+
+model PlatformConfig {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @updatedAt
+
+  @@map("platform_configs")
+}
+
+model IdentityDocType {
+  id                 String  @id @default(cuid())
+  name               String
+  isMandatoryDefault Boolean @default(false)
+  isActive           Boolean @default(true)
+  description        String? @db.Text
+
+  @@map("identity_doc_types")
+}
+
+model WebsitePage {
+  slug        String  @id
+  title       String
+  lastUpdated String
+  isPublished Boolean @default(true)
+
+  @@map("website_pages")
+}
+
+model ContactEnquiry {
+  id          String   @id
+  name        String
+  enquiryType String
+  message     String   @db.Text
+  phone       String
+  email       String
+  status      String   @default("NEW")
+  createdAt   DateTime @default(now())
+
+  @@map("contact_enquiries")
+}
