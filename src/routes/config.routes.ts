@@ -130,16 +130,34 @@ router.put("/pages/:slug", requireAuth, requireRole("admin"), async (req, res) =
   const data = z
     .object({
       title: z.string().min(1).optional(),
+      subtitle: z.string().optional(),
+      content: z
+        .array(
+          z.object({
+            heading: z.string(),
+            body: z.string(),
+          })
+        )
+        .optional(),
       lastUpdated: z.string().optional(),
       isPublished: z.boolean().optional(),
     })
     .parse(req.body);
 
-  const page = await prisma.websitePage.update({
+  const lastUpdated = data.lastUpdated || new Date().toISOString().split("T")[0];
+  const page = await prisma.websitePage.upsert({
     where: { slug },
-    data: {
+    update: {
       ...data,
-      lastUpdated: data.lastUpdated || new Date().toISOString().split("T")[0],
+      lastUpdated,
+    },
+    create: {
+      slug,
+      title: data.title || slug,
+      subtitle: data.subtitle || "",
+      content: data.content || [],
+      lastUpdated,
+      isPublished: data.isPublished ?? true,
     },
   });
   res.json({ websitePage: page });
