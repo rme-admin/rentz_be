@@ -6,6 +6,7 @@ import { AppError } from "../middleware/errorHandler";
 import { computeRentalCost, ItemRates } from "../utils/rates";
 import { serializeItem, serializeRentalRequest } from "../utils/serializers";
 import { sendRentalStatusEmail } from "../services/email.service";
+import { getCashfreeConfigFromDb } from "../services/cashfree.service";
 
 const router = Router();
 
@@ -106,6 +107,31 @@ router.post("/", requireAuth, async (req, res) => {
     );
   }
 
+  // Enforce mandatory DigiLocker eKYC + age & PAN gating
+  const ekyc = (req.user!.ekycData as Record<string, unknown> | null) || {};
+  if (!ekyc.digilockerVerified) {
+    throw new AppError("Please complete DigiLocker eKYC verification before booking.", 403);
+  }
+
+  const cashfreeCfg = await getCashfreeConfigFromDb();
+  const isHighValue = item.safetyDeposit > cashfreeCfg.highValueThreshold;
+  const userAge = typeof ekyc.age === "number" ? ekyc.age : 0;
+
+  if (isHighValue) {
+    if (userAge < 18) {
+      throw new AppError(
+        `Age 18+ is required for items valued above ₹${cashfreeCfg.highValueThreshold.toLocaleString("en-IN")}.`,
+        403
+      );
+    }
+    if (!ekyc.panVerified) {
+      throw new AppError(
+        `PAN verification is required for rentals valued above ₹${cashfreeCfg.highValueThreshold.toLocaleString("en-IN")}.`,
+        403
+      );
+    }
+  }
+
   const rates = item.rates as unknown as ItemRates;
   const deliveryFeeRange = item.deliveryFeeRange as {
     min: number;
@@ -157,7 +183,16 @@ router.post("/", requireAuth, async (req, res) => {
         refundAmount: safetyDeposit,
         lateInterestRateDisplay: `${item.lateFeeDailyPercent}% / day (₹${item.lateFeePerDay}/day)`,
       },
-      status: "PENDING_APPROVAL",
+      status: "PENDING_ADMIN_KYC",
+      adminKycReview: {
+        status: "PENDING",
+        isNameMatched: false,
+        isPhotoMatched: false,
+        isDobMatched: false,
+        videoCallRequired: isHighValue,
+        videoCallCompleted: false,
+        notes: "",
+      },
       agreement: {
         agreementId: `AGR-${randomNum}`,
         documentNumber: `DOC-RZ-2026-${randomNum}`,
@@ -186,11 +221,123 @@ router.post("/", requireAuth, async (req, res) => {
     renterName: `${req.user!.firstName} ${req.user!.lastName}`,
     requestId: created.id,
     itemTitle: `${item.title} (Qty: ${data.quantity})`,
-    status: "PENDING_APPROVAL",
-    note: "Your rental request has been submitted and is awaiting owner approval.",
+    status: "PENDING_ADMIN_KYC",
+    note: "Your rental request has been submitted and is awaiting RentZ eKYC verification.",
   }).catch(() => {});
 
   res.status(201).json({ request: serializeRentalRequest(created) });
+});
+
+router.patch("/:id/admin-kyc", requireAuth, requireRole("admin"), async (req, res) => {
+  const id = String(req.params.id);
+  const body = z
+    .object({
+      decision: z.enum(["APPROVED", "REJECTED", "NEED_INFO"]),
+      isNameMatched: z.boolean().default(false),
+      isPhotoMatched: z.boolean().default(false),
+      isDobMatched: z.boolean().default(false),
+      videoCallRequired: z.boolean().default(false),
+      videoCallCompleted: z.boolean().default(false),
+      notes: z.string().default(""),
+      rejectionReason: z.string().optional(),
+    })
+    .parse(req.body);
+
+  const existing = await prisma.rentalRequest.findUnique({
+    where: { id },
+    include: { renter: true },
+  });
+  if (!existing) {
+    throw new AppError("Rental request not found", 404);
+  }
+
+  const nextStatus =
+    body.decision === "APPROVED"
+      ? "PENDING_APPROVAL"
+      : body.decision === "NEED_INFO"
+      ? "ADMIN_KYC_NEED_INFO"
+      : "REJECTED";
+
+  const updated = await prisma.rentalRequest.update({
+    where: { id },
+    data: {
+      status: nextStatus,
+      rejectionReason:
+        body.decision === "REJECTED"
+          ? body.rejectionReason || body.notes || "eKYC verification failed."
+          : null,
+      adminKycReview: {
+        status: body.decision,
+        isNameMatched: body.isNameMatched,
+        isPhotoMatched: body.isPhotoMatched,
+        isDobMatched: body.isDobMatched,
+        videoCallRequired: body.videoCallRequired,
+        videoCallCompleted: body.videoCallCompleted,
+        notes: body.notes,
+        reviewedBy: `${req.user!.firstName} ${req.user!.lastName}`.trim(),
+        reviewedAt: new Date().toISOString(),
+      },
+    },
+    include: { renter: true },
+  });
+
+  const itemSnap = existing.itemSnapshot as { title?: string };
+  sendRentalStatusEmail({
+    to: existing.renter.email,
+    renterName: `${existing.renter.firstName} ${existing.renter.lastName}`,
+    requestId: existing.id,
+    itemTitle: itemSnap.title || "Rental Equipment",
+    status: nextStatus,
+    note:
+      body.decision === "APPROVED"
+        ? "Your identity verification passed. Your request has been forwarded to the lender for final confirmation."
+        : body.decision === "NEED_INFO"
+        ? `Additional verification required: ${body.notes || "Please update your ID proof or complete video verification."}`
+        : body.rejectionReason || body.notes || "eKYC verification rejected.",
+  }).catch(() => {});
+
+  res.json({ request: serializeRentalRequest(updated) });
+});
+
+router.post("/:id/resubmit-kyc", requireAuth, async (req, res) => {
+  const id = String(req.params.id);
+  const body = z
+    .object({
+      submittedIdProofs: z
+        .array(
+          z.object({
+            idType: z.string(),
+            idNumber: z.string(),
+            documentUrl: z.string(),
+          })
+        )
+        .min(1),
+      liveSelfieUrl: z.string().optional(),
+    })
+    .parse(req.body);
+
+  const existing = await prisma.rentalRequest.findUnique({ where: { id } });
+  if (!existing) throw new AppError("Rental request not found", 404);
+  if (existing.renterId !== req.user!.id) {
+    throw new AppError("Not authorized", 403);
+  }
+
+  const prevReview = (existing.adminKycReview as Record<string, unknown> | null) || {};
+  const updated = await prisma.rentalRequest.update({
+    where: { id },
+    data: {
+      submittedIdProofs: body.submittedIdProofs,
+      liveSelfieUrl: body.liveSelfieUrl ?? existing.liveSelfieUrl,
+      status: "PENDING_ADMIN_KYC",
+      adminKycReview: {
+        ...prevReview,
+        status: "PENDING",
+      },
+    },
+    include: { renter: true },
+  });
+
+  res.json({ request: serializeRentalRequest(updated) });
 });
 
 router.patch("/:id/review", requireAuth, async (req, res) => {
