@@ -21,6 +21,7 @@ export function serializeUser(user: User) {
     isActive: user.isActive,
     ownerKycStatus: user.ownerKycStatus,
     kycDocuments: Array.isArray(user.kycDocuments) ? user.kycDocuments : [],
+    ekycData: (user.ekycData as Record<string, unknown> | null) ?? undefined,
     createdAt: user.createdAt.toISOString(),
   };
 }
@@ -104,6 +105,7 @@ export function serializeRentalRequest(req: RentalRequestWithRelations) {
     financials: req.financials,
     status: req.status,
     rejectionReason: req.rejectionReason ?? undefined,
+    adminKycReview: (req.adminKycReview as Record<string, unknown> | null) ?? undefined,
     agreement: req.agreement,
     payment: req.payment,
     invoice: req.invoice ?? undefined,

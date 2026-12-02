@@ -64,18 +64,125 @@ export async function sendEmail(params: {
   }
 }
 
+export function renderRentzEmailHtml(params: {
+  title: string;
+  bodyHtml: string;
+}): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${params.title}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f4f7f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#111827;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f4f7f5;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:20px;overflow:hidden;">
+          <!-- Top Accent Bar -->
+          <tr>
+            <td style="height:5px;background-color:#118C0D;font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+          <!-- Header with RentZ Logo -->
+          <tr>
+            <td style="padding:24px 32px 18px;border-bottom:1px solid #f1f5f9;">
+              <table role="presentation" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td style="width:36px;height:36px;background-color:#118C0D;border-radius:10px;text-align:center;vertical-align:middle;color:#ffffff;font-weight:900;font-size:20px;line-height:36px;">
+                    R
+                  </td>
+                  <td style="padding-left:10px;vertical-align:middle;">
+                    <span style="font-size:22px;font-weight:900;letter-spacing:-0.5px;color:#000000;">Rent</span><span style="font-size:22px;font-weight:900;letter-spacing:-0.5px;color:#118C0D;">Z</span>
+                    <span style="display:block;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1px;color:#64748b;margin-top:1px;">
+                      Verified Peer-to-Peer Rentals
+                    </span>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <!-- Main Body -->
+          <tr>
+            <td style="padding:28px 32px;">
+              <h1 style="margin:0 0 14px;font-size:20px;font-weight:800;color:#000000;letter-spacing:-0.3px;">
+                ${params.title}
+              </h1>
+              <div style="font-size:14px;line-height:1.65;color:#334155;">
+                ${params.bodyHtml}
+              </div>
+            </td>
+          </tr>
+          <!-- Footer -->
+          <tr>
+            <td style="padding:20px 32px 24px;background-color:#f8fafc;border-top:1px solid #e2e8f0;">
+              <p style="margin:0 0 8px;font-size:12px;line-height:1.5;color:#475569;font-weight:600;">
+                This is an auto-generated email — please do not reply to this email.
+              </p>
+              <p style="margin:0 0 12px;font-size:12px;line-height:1.5;color:#475569;">
+                If you have any queries or need assistance, please contact our support team at
+                <a href="mailto:support@rentz.live" style="color:#118C0D;font-weight:700;text-decoration:none;">support@rentz.live</a>.
+              </p>
+              <p style="margin:0;font-size:11px;color:#94a3b8;">
+                &copy; ${new Date().getFullYear()} RentZ Marketplace &bull; Bengaluru
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
+export async function sendVerificationOtpEmail(to: string, code: string) {
+  return sendEmail({
+    to,
+    subject: "RentZ Email Verification Code",
+    html: renderRentzEmailHtml({
+      title: "Verify your email address",
+      bodyHtml: `
+        <p style="margin:0 0 14px;">Use the 6-digit verification code below to complete your RentZ account registration. This code is valid for <strong>10 minutes</strong>.</p>
+        <div style="margin:20px 0;padding:18px 20px;background-color:#f0fdf4;border:1px solid #bbf7d0;border-radius:14px;text-align:center;">
+          <span style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:28px;font-weight:900;letter-spacing:8px;color:#118C0D;">${code}</span>
+        </div>
+        <p style="margin:0;font-size:12px;color:#64748b;">If you did not request this verification code, you can safely ignore this email.</p>
+      `,
+    }),
+    text: `Your RentZ email verification code is ${code}. It expires in 10 minutes.\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
+  });
+}
+
+export async function sendPasswordResetEmail(to: string, code: string) {
+  return sendEmail({
+    to,
+    subject: "RentZ Password Reset Code",
+    html: renderRentzEmailHtml({
+      title: "Reset your RentZ password",
+      bodyHtml: `
+        <p style="margin:0 0 14px;">We received a request to reset your RentZ account password. Enter the 6-digit code below within <strong>15 minutes</strong>:</p>
+        <div style="margin:20px 0;padding:18px 20px;background-color:#f0fdf4;border:1px solid #bbf7d0;border-radius:14px;text-align:center;">
+          <span style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:28px;font-weight:900;letter-spacing:8px;color:#118C0D;">${code}</span>
+        </div>
+        <p style="margin:0;font-size:12px;color:#64748b;">If you did not request a password reset, please ignore this email or contact support@rentz.live.</p>
+      `,
+    }),
+    text: `Your RentZ password reset code is ${code}. It expires in 15 minutes.\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
+  });
+}
+
 export async function sendWelcomeEmail(to: string, fullName: string) {
   return sendEmail({
     to,
     subject: "Welcome to RentZ Marketplace!",
-    html: `
-      <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
-        <h2 style="color: #0f172a;">Welcome to RentZ, ${fullName}!</h2>
-        <p>Your account is now active. You can browse verified rentals, submit bookings, or apply to become a verified lender.</p>
-        <p style="color: #64748b; font-size: 12px;">RentZ Marketplace • Bengaluru</p>
-      </div>
-    `,
-    text: `Welcome to RentZ, ${fullName}! Your account is now active.`,
+    html: renderRentzEmailHtml({
+      title: `Welcome to RentZ, ${fullName}!`,
+      bodyHtml: `
+        <p style="margin:0 0 14px;">Your RentZ account is now active. Complete your DigiLocker eKYC to browse verified equipment, book rentals, or list your own items as a lender.</p>
+      `,
+    }),
+    text: `Welcome to RentZ, ${fullName}! Your account is now active.\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
   });
 }
 
@@ -90,15 +197,14 @@ export async function sendRentalStatusEmail(params: {
   return sendEmail({
     to: params.to,
     subject: `RentZ Booking ${params.requestId} — ${params.status}`,
-    html: `
-      <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
-        <h2 style="color: #0f172a;">Booking Update: ${params.requestId}</h2>
-        <p>Hi ${params.renterName},</p>
-        <p>Your rental request for <strong>${params.itemTitle}</strong> is now <strong>${params.status}</strong>.</p>
-        ${params.note ? `<p>${params.note}</p>` : ""}
-        <p style="color: #64748b; font-size: 12px;">RentZ Marketplace • Bengaluru</p>
-      </div>
-    `,
-    text: `Booking ${params.requestId} (${params.itemTitle}) status: ${params.status}. ${params.note || ""}`,
+    html: renderRentzEmailHtml({
+      title: `Booking Update: ${params.requestId}`,
+      bodyHtml: `
+        <p style="margin:0 0 10px;">Hi ${params.renterName},</p>
+        <p style="margin:0 0 12px;">Your rental request for <strong>${params.itemTitle}</strong> is now <strong style="color:#118C0D;">${params.status}</strong>.</p>
+        ${params.note ? `<div style="padding:12px 16px;background-color:#f8fafc;border-left:3px solid #118C0D;border-radius:8px;margin-top:12px;">${params.note}</div>` : ""}
+      `,
+    }),
+    text: `Booking ${params.requestId} (${params.itemTitle}) status: ${params.status}. ${params.note || ""}\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
   });
 }
