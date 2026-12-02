@@ -107,10 +107,36 @@ router.post("/", requireAuth, async (req, res) => {
     );
   }
 
-  // Enforce mandatory DigiLocker eKYC + age & PAN gating
+  // Block new bookings if user has any OVERDUE rental
+  const overdueRental = await prisma.rentalRequest.findFirst({
+    where: { renterId: req.user!.id, status: "OVERDUE" },
+  });
+  if (overdueRental) {
+    throw new AppError(
+      `You have an overdue rental (${overdueRental.id}). Please return and settle it before booking new items.`,
+      403
+    );
+  }
+
+  // Enforce mandatory DigiLocker eKYC + 1-year expiry / admin re-verify + age & PAN gating
   const ekyc = (req.user!.ekycData as Record<string, unknown> | null) || {};
   if (!ekyc.digilockerVerified) {
     throw new AppError("Please complete DigiLocker eKYC verification before booking.", 403);
+  }
+  if (ekyc.forceReverify === true) {
+    throw new AppError(
+      "Admin has requested eKYC re-verification. Please re-verify via DigiLocker before booking.",
+      403
+    );
+  }
+  if (
+    typeof ekyc.ekycExpiresAt === "string" &&
+    new Date(ekyc.ekycExpiresAt).getTime() < Date.now()
+  ) {
+    throw new AppError(
+      "Your DigiLocker eKYC has expired (1-year validity). Please re-verify via DigiLocker.",
+      403
+    );
   }
 
   const cashfreeCfg = await getCashfreeConfigFromDb();
@@ -144,7 +170,8 @@ router.post("/", requireAuth, async (req, res) => {
   const estimatedDeliveryFee =
     data.fulfillmentChosen === "delivery" ? deliveryFeeRange.defaultEstimate : 0;
   const safetyDeposit = item.safetyDeposit * data.quantity;
-  const totalAdvance = baseRental + estimatedDeliveryFee + safetyDeposit;
+  // Advance paid upfront = refundable security deposit + delivery fee (rent & late/damage fees are deducted from deposit on return)
+  const totalAdvance = safetyDeposit + estimatedDeliveryFee;
 
   const selectedHub =
     data.fulfillmentChosen === "pickup" && data.selectedPickupHubId
@@ -484,6 +511,13 @@ router.post("/:id/sign-and-pay", requireAuth, async (req, res) => {
 
 router.post("/:id/request-return", requireAuth, async (req, res) => {
   const id = String(req.params.id);
+  const { returnMode, returnAddress } = z
+    .object({
+      returnMode: z.enum(["hub", "delivery"]).default("hub"),
+      returnAddress: z.string().optional(),
+    })
+    .parse(req.body || {});
+
   const existing = await prisma.rentalRequest.findUnique({
     where: { id },
     include: { item: true, renter: true },
@@ -495,6 +529,14 @@ router.post("/:id/request-return", requireAuth, async (req, res) => {
     throw new AppError("Not authorized", 403);
   }
 
+  const deliveryFeeRange = existing.deliveryFeeRange as { defaultEstimate?: number } | null;
+  const returnDeliveryFee =
+    returnMode === "delivery"
+      ? existing.finalizedDeliveryFee || deliveryFeeRange?.defaultEstimate || 0
+      : 0;
+  const resolvedReturnAddress =
+    returnMode === "delivery" ? returnAddress || existing.deliveryAddress || "" : "";
+
   const updated = await prisma.rentalRequest.update({
     where: { id },
     data: {
@@ -502,8 +544,15 @@ router.post("/:id/request-return", requireAuth, async (req, res) => {
       returnDetails: {
         returnRequestedAt: new Date().toISOString(),
         returnApprovedAt: null,
+        returnMode,
+        returnAddress: resolvedReturnAddress,
+        returnDeliveryFee,
         damageDeduction: 0,
-        notes: "Renter requested item return.",
+        previousStatus: existing.status,
+        notes:
+          returnMode === "delivery"
+            ? `Home pickup return requested (Pickup fee: ₹${returnDeliveryFee}).`
+            : "Collection hub return requested (₹0 fee).",
       },
     },
     include: { renter: true },
@@ -515,7 +564,127 @@ router.post("/:id/request-return", requireAuth, async (req, res) => {
     requestId: updated.id,
     itemTitle: existing.item.title,
     status: "RETURN_REQUESTED",
-    note: "Return inspection has been requested. Your deposit will be settled after verification.",
+    note:
+      returnMode === "delivery"
+        ? `Home pickup return requested at ${resolvedReturnAddress || "your delivery address"} (Fee: ₹${returnDeliveryFee}).`
+        : "Hub return requested. Please drop off the item at the collection hub for inspection.",
+  }).catch(() => {});
+
+  res.json({ request: serializeRentalRequest(updated) });
+});
+
+router.post("/:id/reject-return", requireAuth, async (req, res) => {
+  const id = String(req.params.id);
+  const { reason } = z
+    .object({
+      reason: z.string().min(3).default("Return location mismatch or item not ready for pickup."),
+    })
+    .parse(req.body || {});
+
+  const existing = await prisma.rentalRequest.findUnique({
+    where: { id },
+    include: { item: true, renter: true },
+  });
+  if (!existing) {
+    throw new AppError("Rental request not found", 404);
+  }
+  if (existing.item.ownerId !== req.user!.id && req.user!.role !== "admin") {
+    throw new AppError("Only the item owner or admin can reject a return request", 403);
+  }
+
+  const existingReturn = (existing.returnDetails as Record<string, unknown> | null) || {};
+  const financials = existing.financials as Record<string, number>;
+  const duration = existing.duration as { endDate: string };
+  const isPastDue =
+    (financials.lateDays || 0) > 0 ||
+    new Date(duration.endDate).getTime() < Date.now() ||
+    existingReturn.previousStatus === "OVERDUE";
+  const revertStatus = isPastDue ? "OVERDUE" : "ACTIVE";
+
+  const updated = await prisma.rentalRequest.update({
+    where: { id },
+    data: {
+      status: revertStatus,
+      returnDetails: {
+        ...existingReturn,
+        rejectedAt: new Date().toISOString(),
+        rejectionReason: reason,
+        notes: `Return rejected: ${reason}`,
+      },
+    },
+    include: { renter: true },
+  });
+
+  sendRentalStatusEmail({
+    to: existing.renter.email,
+    renterName: `${existing.renter.firstName} ${existing.renter.lastName}`,
+    requestId: updated.id,
+    itemTitle: existing.item.title,
+    status: revertStatus,
+    note: `Your return request was rejected (${reason}). Please re-submit with the original delivery address or return at a Collection Hub.`,
+  }).catch(() => {});
+
+  res.json({ request: serializeRentalRequest(updated) });
+});
+
+router.post("/:id/extend", requireAuth, requireRole("admin"), async (req, res) => {
+  const id = String(req.params.id);
+  const { newEndDate, extraDays } = z
+    .object({
+      newEndDate: z.string().min(8),
+      extraDays: z.number().int().min(1),
+    })
+    .parse(req.body);
+
+  const existing = await prisma.rentalRequest.findUnique({
+    where: { id },
+    include: { item: true, renter: true },
+  });
+  if (!existing) {
+    throw new AppError("Rental request not found", 404);
+  }
+
+  const duration = existing.duration as {
+    startDate: string;
+    endDate: string;
+    totalDays: number;
+    rateTier: "daily" | "weekly" | "monthly";
+  };
+  const rates = existing.item.rates as unknown as ItemRates;
+  const newTotalDays = duration.totalDays + extraDays;
+  const { baseRental: unitBaseRental } = computeRentalCost(rates, newTotalDays);
+  const baseRental = unitBaseRental * existing.quantity;
+  const financials = existing.financials as Record<string, number>;
+
+  const updated = await prisma.rentalRequest.update({
+    where: { id },
+    data: {
+      status: existing.status === "OVERDUE" ? "ACTIVE" : existing.status,
+      simulatedExtraDays: 0,
+      duration: {
+        ...duration,
+        endDate: newEndDate,
+        totalDays: newTotalDays,
+      },
+      financials: {
+        ...financials,
+        baseRental,
+        lateDays: 0,
+        extraDaysRent: 0,
+        latePenalty: 0,
+        refundAmount: Math.max(0, financials.safetyDeposit - baseRental),
+      },
+    },
+    include: { renter: true },
+  });
+
+  sendRentalStatusEmail({
+    to: existing.renter.email,
+    renterName: `${existing.renter.firstName} ${existing.renter.lastName}`,
+    requestId: updated.id,
+    itemTitle: existing.item.title,
+    status: updated.status,
+    note: `Admin extended your rental end date to ${newEndDate} (${newTotalDays} total days).`,
   }).catch(() => {});
 
   res.json({ request: serializeRentalRequest(updated) });
@@ -543,9 +712,13 @@ router.post("/:id/approve-return", requireAuth, async (req, res) => {
 
   const financials = existing.financials as Record<string, number>;
   const existingReturn = (existing.returnDetails as Record<string, unknown> | null) || {};
+  const returnDeliveryFee = Number(existingReturn.returnDeliveryFee || 0);
+  const baseRental = financials.baseRental || 0;
   const latePenalty = financials.latePenalty || 0;
-  const totalDeductions = latePenalty + damageDeduction;
+  // Rent, late penalty, damage deduction, and home-pickup return fee are all deducted from the advance safety deposit
+  const totalDeductions = baseRental + latePenalty + damageDeduction + returnDeliveryFee;
   const remainingDepositRefund = Math.max(0, financials.safetyDeposit - totalDeductions);
+  const balanceDue = Math.max(0, totalDeductions - financials.safetyDeposit);
 
   const updated = await prisma.$transaction(async (tx) => {
     await tx.item.update({
@@ -560,8 +733,10 @@ router.post("/:id/approve-return", requireAuth, async (req, res) => {
         financials: {
           ...financials,
           refundAmount: remainingDepositRefund,
+          balanceDue,
         },
         returnDetails: {
+          ...existingReturn,
           returnRequestedAt:
             (existingReturn.returnRequestedAt as string) || new Date().toISOString(),
           returnApprovedAt: new Date().toISOString(),
@@ -579,7 +754,10 @@ router.post("/:id/approve-return", requireAuth, async (req, res) => {
     requestId: updated.id,
     itemTitle: existing.item.title,
     status: "COMPLETED",
-    note: `Return settled! Refund amount: ₹${remainingDepositRefund}. ${notes}`,
+    note:
+      balanceDue > 0
+        ? `Return settled! Total charges exceeded deposit by ₹${balanceDue}. ${notes}`
+        : `Return settled! Refund amount: ₹${remainingDepositRefund}. ${notes}`,
   }).catch(() => {});
 
   res.json({ request: serializeRentalRequest(updated) });
@@ -607,19 +785,27 @@ router.post("/:id/simulate-extra-days", requireAuth, async (req, res) => {
   };
   const financials = existing.financials as Record<string, number>;
 
-  const extraDaysRent = lateDays * itemSnapshot.rates.daily * (existing.quantity || 1);
-  const penaltyPercent =
+  // Always use the item's DAILY rent amount * daily interest multiplier (even for weekly/monthly bookings)
+  const multiplier =
     itemSnapshot.lateFeeDailyPercent || feeConfig.lateInterestDailyPercent || 1.5;
-  const penaltyOnly =
-    lateDays *
-    Math.round(itemSnapshot.rates.daily * (penaltyPercent / 100)) *
-    (existing.quantity || 1);
-  const latePenalty = extraDaysRent + penaltyOnly;
-  const refundAmount = Math.max(0, financials.safetyDeposit - latePenalty);
+  const dailyRate = itemSnapshot.rates.daily;
+  const extraDaysRent = lateDays * dailyRate * (existing.quantity || 1);
+  const latePenalty = Math.round(lateDays * dailyRate * multiplier * (existing.quantity || 1));
+  const totalCharges = (financials.baseRental || 0) + latePenalty;
+  const refundAmount = Math.max(0, financials.safetyDeposit - totalCharges);
+  const balanceDue = Math.max(0, totalCharges - financials.safetyDeposit);
+
+  const updatedStatus =
+    existing.status === "ACTIVE" || existing.status === "OVERDUE"
+      ? lateDays > 0
+        ? "OVERDUE"
+        : "ACTIVE"
+      : existing.status;
 
   const updated = await prisma.rentalRequest.update({
     where: { id },
     data: {
+      status: updatedStatus,
       simulatedExtraDays: currentSimDays,
       financials: {
         ...financials,
@@ -627,6 +813,7 @@ router.post("/:id/simulate-extra-days", requireAuth, async (req, res) => {
         extraDaysRent,
         latePenalty,
         refundAmount,
+        balanceDue,
       },
     },
     include: { renter: true },

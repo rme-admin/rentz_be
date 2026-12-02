@@ -5,6 +5,8 @@ export interface CashfreeDbConfig {
   clientSecret: string;
   environment: "sandbox" | "production";
   highValueThreshold: number; // Default ₹5000
+  ekycExpiryDays: number; // Default 365
+  extensionDeadlineHours: number; // Default 36
 }
 
 export const DEFAULT_CASHFREE_CONFIG: CashfreeDbConfig = {
@@ -12,6 +14,8 @@ export const DEFAULT_CASHFREE_CONFIG: CashfreeDbConfig = {
   clientSecret: "",
   environment: "sandbox",
   highValueThreshold: 5000,
+  ekycExpiryDays: 365,
+  extensionDeadlineHours: 36,
 };
 
 export async function getCashfreeConfigFromDb(): Promise<CashfreeDbConfig> {
@@ -28,6 +32,14 @@ export async function getCashfreeConfigFromDb(): Promise<CashfreeDbConfig> {
       typeof val.highValueThreshold === "number" && val.highValueThreshold > 0
         ? val.highValueThreshold
         : 5000,
+    ekycExpiryDays:
+      typeof val.ekycExpiryDays === "number" && val.ekycExpiryDays > 0
+        ? val.ekycExpiryDays
+        : 365,
+    extensionDeadlineHours:
+      typeof val.extensionDeadlineHours === "number" && val.extensionDeadlineHours > 0
+        ? val.extensionDeadlineHours
+        : 36,
   };
 }
 

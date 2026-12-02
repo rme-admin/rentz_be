@@ -6,6 +6,7 @@ import { AppError } from "../middleware/errorHandler";
 import { serializeUser } from "../utils/serializers";
 import {
   fetchCashfreeDigiLockerAadhaar,
+  getCashfreeConfigFromDb,
   initCashfreeDigiLocker,
   verifyCashfreeBank,
   verifyCashfreePan,
@@ -33,7 +34,10 @@ router.post("/digilocker/complete", requireAuth, async (req, res) => {
     .parse(req.body);
 
   const aadhaar = await fetchCashfreeDigiLockerAadhaar(verificationId);
+  const cashfreeCfg = await getCashfreeConfigFromDb();
   const existing = (req.user!.ekycData as Record<string, unknown> | null) || {};
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + cashfreeCfg.ekycExpiryDays * 86400000);
 
   const ekycData = {
     ...existing,
@@ -47,7 +51,9 @@ router.post("/digilocker/complete", requireAuth, async (req, res) => {
     panVerified: Boolean(existing.panVerified),
     bankVerified: Boolean(existing.bankVerified),
     verificationId,
-    verifiedAt: new Date().toISOString(),
+    verifiedAt: now.toISOString(),
+    ekycExpiresAt: expiresAt.toISOString(),
+    forceReverify: false,
   };
 
   const updated = await prisma.user.update({

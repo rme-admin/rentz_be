@@ -132,6 +132,71 @@ router.patch("/:id/password", requireAuth, async (req, res) => {
   res.json({ success: true });
 });
 
+router.post("/:id/request-rekyc", requireAuth, requireRole("admin"), async (req, res) => {
+  const id = String(req.params.id);
+  const existing = await prisma.user.findUnique({ where: { id } });
+  if (!existing) {
+    throw new AppError("User not found", 404);
+  }
+  const currentEkyc = (existing.ekycData as Record<string, unknown> | null) || {};
+  const updated = await prisma.user.update({
+    where: { id },
+    data: {
+      ekycData: {
+        ...currentEkyc,
+        forceReverify: true,
+        reverifyRequestedAt: new Date().toISOString(),
+      },
+    },
+  });
+  res.json({ user: serializeUser(updated) });
+});
+
+router.post("/:id/request-deletion", requireAuth, async (req, res) => {
+  const id = String(req.params.id);
+  if (req.user!.id !== id && req.user!.role !== "admin") {
+    throw new AppError("Not authorized", 403);
+  }
+  const blockingRental = await prisma.rentalRequest.findFirst({
+    where: {
+      renterId: id,
+      status: {
+        in: [
+          "PENDING_ADMIN_KYC",
+          "ADMIN_KYC_NEED_INFO",
+          "PENDING_APPROVAL",
+          "APPROVED_AWAITING_PAYMENT",
+          "ACTIVE",
+          "OVERDUE",
+          "RETURN_REQUESTED",
+        ],
+      },
+    },
+  });
+  if (blockingRental) {
+    throw new AppError(
+      `Cannot delete account while rental ${blockingRental.id} is ${blockingRental.status}. Please complete or settle all rentals first.`,
+      400
+    );
+  }
+
+  await prisma.$transaction([
+    prisma.session.updateMany({
+      where: { userId: id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    }),
+    prisma.user.update({
+      where: { id },
+      data: { isActive: false },
+    }),
+  ]);
+
+  res.json({
+    ok: true,
+    message: "Your account deletion request has been processed and your sessions have been signed out.",
+  });
+});
+
 router.post("/kyc/submit", requireAuth, async (req, res) => {
   const { documents } = z
     .object({

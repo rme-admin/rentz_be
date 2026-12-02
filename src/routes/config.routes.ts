@@ -25,6 +25,8 @@ router.get("/bootstrap", async (_req, res) => {
     feeConfig: cfgMap.get("fee_config") ?? null,
     contactConfig: cfgMap.get("contact_config") ?? null,
     highValueThreshold: cashfreeCfg.highValueThreshold,
+    ekycExpiryDays: cashfreeCfg.ekycExpiryDays,
+    extensionDeadlineHours: cashfreeCfg.extensionDeadlineHours,
     identityDocs,
     websitePages,
   });
@@ -242,6 +244,8 @@ router.put("/cashfree", requireAuth, requireRole("admin"), async (req, res) => {
       clientSecret: z.string().default(""),
       environment: z.enum(["sandbox", "production"]).default("sandbox"),
       highValueThreshold: z.number().min(0).default(5000),
+      ekycExpiryDays: z.number().min(1).default(365),
+      extensionDeadlineHours: z.number().min(1).default(36),
     })
     .parse(req.body);
 
