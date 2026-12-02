@@ -17,6 +17,7 @@ import configRoutes from "./routes/config.routes";
 import enquiriesRoutes from "./routes/enquiries.routes";
 import paymentsRoutes from "./routes/payments.routes";
 import uploadsRoutes from "./routes/uploads.routes";
+import ekycRoutes from "./routes/ekyc.routes";
 
 const app = express();
 
@@ -55,6 +56,7 @@ app.use("/api/config", configRoutes);
 app.use("/api/enquiries", enquiriesRoutes);
 app.use("/api/payments", paymentsRoutes);
 app.use("/api/uploads", uploadsRoutes);
+app.use("/api/ekyc", ekycRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({ error: "Route not found" });

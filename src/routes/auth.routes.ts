@@ -12,9 +12,14 @@ import {
 } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeUser } from "../utils/serializers";
-import { sendEmail, sendWelcomeEmail } from "../services/email.service";
+import {
+  sendPasswordResetEmail,
+  sendVerificationOtpEmail,
+  sendWelcomeEmail,
+} from "../services/email.service";
 
 const passwordResetCodes = new Map<string, { code: string; expiresAt: number }>();
+const registrationOtpCodes = new Map<string, { code: string; expiresAt: number }>();
 import type { User } from "../../generated/prisma/client";
 
 const router = Router();
@@ -257,6 +262,48 @@ router.delete("/sessions/:sessionId", requireAuth, async (req, res) => {
   res.json({ success: true });
 });
 
+router.post("/send-otp", async (req, res) => {
+  const { email } = z.object({ email: z.string().email() }).parse(req.body);
+  const normalizedEmail = email.toLowerCase().trim();
+
+  const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+  if (existing) {
+    throw new AppError("An account with this email already exists. Please sign in.", 409);
+  }
+
+  const code = Math.floor(100000 + Math.random() * 900000).toString();
+  registrationOtpCodes.set(normalizedEmail, {
+    code,
+    expiresAt: Date.now() + 10 * 60 * 1000,
+  });
+
+  const emailRes = await sendVerificationOtpEmail(normalizedEmail, code);
+
+  if (!emailRes.sent) {
+    throw new AppError(emailRes.reason || "Failed to send verification email", 500);
+  }
+
+  res.json({ ok: true, message: "Verification code sent to your email." });
+});
+
+router.post("/verify-otp", async (req, res) => {
+  const { email, code } = z
+    .object({
+      email: z.string().email(),
+      code: z.string().min(4),
+    })
+    .parse(req.body);
+
+  const normalizedEmail = email.toLowerCase().trim();
+  const entry = registrationOtpCodes.get(normalizedEmail);
+  if (!entry || entry.expiresAt < Date.now() || entry.code !== code.trim()) {
+    throw new AppError("Invalid or expired verification code", 400);
+  }
+
+  registrationOtpCodes.delete(normalizedEmail);
+  res.json({ ok: true });
+});
+
 router.post("/forgot-password", async (req, res) => {
   const { email } = z.object({ email: z.string().email() }).parse(req.body);
   const normalizedEmail = email.toLowerCase().trim();
@@ -268,12 +315,7 @@ router.post("/forgot-password", async (req, res) => {
       code,
       expiresAt: Date.now() + 15 * 60 * 1000,
     });
-    await sendEmail({
-      to: normalizedEmail,
-      subject: "RentZ Password Reset Code",
-      html: `<p>Your RentZ password reset code is <strong>${code}</strong>. It expires in 15 minutes.</p>`,
-      text: `Your RentZ password reset code is ${code}. It expires in 15 minutes.`,
-    });
+    await sendPasswordResetEmail(normalizedEmail, code);
   }
 
   res.json({

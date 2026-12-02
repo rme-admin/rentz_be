@@ -3,6 +3,7 @@ import { z } from "zod";
 import { prisma } from "../config/prisma";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { sendEmail } from "../services/email.service";
+import { getCashfreeConfigFromDb } from "../services/cashfree.service";
 
 const router = Router();
 
@@ -16,12 +17,16 @@ router.get("/bootstrap", async (_req, res) => {
   ]);
 
   const cfgMap = new Map(configs.map((c) => [c.key, c.value]));
+  const cashfreeCfg = await getCashfreeConfigFromDb();
 
   res.json({
     hubs,
     categories,
     feeConfig: cfgMap.get("fee_config") ?? null,
     contactConfig: cfgMap.get("contact_config") ?? null,
+    highValueThreshold: cashfreeCfg.highValueThreshold,
+    ekycExpiryDays: cashfreeCfg.ekycExpiryDays,
+    extensionDeadlineHours: cashfreeCfg.extensionDeadlineHours,
     identityDocs,
     websitePages,
   });
@@ -225,6 +230,31 @@ router.post("/smtp/test", requireAuth, requireRole("admin"), async (req, res) =>
     text: "Your Zoho Mail SMTP configuration in RentZ is working!",
   });
   res.json(result);
+});
+
+router.get("/cashfree", requireAuth, requireRole("admin"), async (_req, res) => {
+  const cashfreeConfig = await getCashfreeConfigFromDb();
+  res.json({ cashfreeConfig });
+});
+
+router.put("/cashfree", requireAuth, requireRole("admin"), async (req, res) => {
+  const value = z
+    .object({
+      clientId: z.string().default(""),
+      clientSecret: z.string().default(""),
+      environment: z.enum(["sandbox", "production"]).default("sandbox"),
+      highValueThreshold: z.number().min(0).default(5000),
+      ekycExpiryDays: z.number().min(1).default(365),
+      extensionDeadlineHours: z.number().min(1).default(36),
+    })
+    .parse(req.body);
+
+  const row = await prisma.platformConfig.upsert({
+    where: { key: "cashfree_config" },
+    update: { value },
+    create: { key: "cashfree_config", value },
+  });
+  res.json({ cashfreeConfig: row.value });
 });
 
 export default router;

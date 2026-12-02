@@ -28,10 +28,13 @@ enum ItemStatus {
 }
 
 enum RentalStatus {
+  PENDING_ADMIN_KYC
+  ADMIN_KYC_NEED_INFO
   PENDING_APPROVAL
   REJECTED
   APPROVED_AWAITING_PAYMENT
   ACTIVE
+  OVERDUE
   RETURN_REQUESTED
   COMPLETED
 }
@@ -51,6 +54,7 @@ model User {
   isActive        Boolean         @default(true)
   ownerKycStatus  KycStatus       @default(NOT_APPLIED)
   kycDocuments    Json            @default("[]")
+  ekycData        Json?
   rating          Float           @default(4.8)
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
@@ -175,8 +179,9 @@ model RentalRequest {
   finalizedDeliveryFee Float        @default(0)
   duration             Json
   financials           Json
-  status               RentalStatus @default(PENDING_APPROVAL)
+  status               RentalStatus @default(PENDING_ADMIN_KYC)
   rejectionReason      String?      @db.Text
+  adminKycReview       Json?
   agreement            Json
   payment              Json
   invoice              Json?
