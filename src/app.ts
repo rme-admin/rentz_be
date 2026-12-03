@@ -5,6 +5,7 @@ import helmet from "helmet";
 import morgan from "morgan";
 import { env } from "./config/env";
 import { errorHandler } from "./middleware/errorHandler";
+import { restorePublicFiles } from "./services/objectStore";
 
 import authRoutes from "./routes/auth.routes";
 import itemsRoutes from "./routes/items.routes";
@@ -37,6 +38,7 @@ if (!env.ON_APPSAIL) {
 }
 app.use(express.json({ limit: "60mb" }));
 app.use(morgan(env.NODE_ENV === "development" ? "dev" : "combined"));
+app.use(restorePublicFiles);
 app.use("/public", express.static(path.resolve(process.cwd(), "public")));
 app.use("/uploads", express.static(path.resolve(process.cwd(), "public", "uploads")));
 
