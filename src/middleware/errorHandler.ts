@@ -23,12 +23,19 @@ export function errorHandler(
   }
 
   if (err instanceof ZodError) {
+    const details = err.issues.map((issue) => ({
+      path: issue.path.join("."),
+      message: issue.message,
+    }));
+    const first = details[0];
+    const specificError = first
+      ? first.path && (first.message.startsWith("Too ") || first.message === "Invalid input")
+        ? `${first.path}: ${first.message}`
+        : first.message
+      : "Validation failed";
     res.status(400).json({
-      error: "Validation failed",
-      details: err.issues.map((issue) => ({
-        path: issue.path.join("."),
-        message: issue.message,
-      })),
+      error: specificError,
+      details,
     });
     return;
   }
@@ -36,8 +43,11 @@ export function errorHandler(
   if (typeof err === "object" && err !== null && "code" in err) {
     const prismaErr = err as { code?: string; meta?: { target?: string[] } };
     if (prismaErr.code === "P2002") {
+      const targetFields = Array.isArray(prismaErr.meta?.target)
+        ? prismaErr.meta!.target.join(", ")
+        : "";
       res.status(409).json({
-        error: "Resource already exists",
+        error: targetFields ? `Duplicate value for ${targetFields}` : "Resource already exists",
         fields: prismaErr.meta?.target,
       });
       return;
