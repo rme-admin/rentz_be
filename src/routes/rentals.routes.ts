@@ -285,6 +285,29 @@ router.patch("/:id/admin-kyc", requireAuth, requireAdminOrPerm("requests-ekyc-ac
       ? "ADMIN_KYC_NEED_INFO"
       : "REJECTED";
 
+  const reviewerUser = req.user as typeof req.user & { rbacRole?: { name?: string } | null };
+  const reviewedByName =
+    `${req.user!.firstName} ${req.user!.lastName}`.trim() || req.user!.email;
+  const reviewedByRole =
+    reviewerUser.rbacRole?.name
+      ? `${req.user!.role} (${reviewerUser.rbacRole.name})`
+      : req.user!.role;
+  const nowIso = new Date().toISOString();
+  const prevAdminReview = existing.adminKycReview as { reviewHistory?: Record<string, unknown>[] } | null;
+  const prevHistory = Array.isArray(prevAdminReview?.reviewHistory)
+    ? prevAdminReview.reviewHistory
+    : [];
+  const roundEntry = {
+    round: prevHistory.length + 1,
+    status: body.decision,
+    reviewedById: req.user!.id,
+    reviewedByName,
+    reviewedByEmail: req.user!.email,
+    reviewedByRole,
+    reviewedAt: nowIso,
+    notes: body.notes,
+  };
+
   const updated = await prisma.rentalRequest.update({
     where: { id },
     data: {
@@ -301,8 +324,13 @@ router.patch("/:id/admin-kyc", requireAuth, requireAdminOrPerm("requests-ekyc-ac
         videoCallRequired: body.videoCallRequired,
         videoCallCompleted: body.videoCallCompleted,
         notes: body.notes,
-        reviewedBy: `${req.user!.firstName} ${req.user!.lastName}`.trim(),
-        reviewedAt: new Date().toISOString(),
+        reviewedBy: reviewedByName,
+        reviewedById: req.user!.id,
+        reviewedByName,
+        reviewedByEmail: req.user!.email,
+        reviewedByRole,
+        reviewedAt: nowIso,
+        reviewHistory: [...prevHistory, roundEntry] as import("../../generated/prisma/client").Prisma.InputJsonValue,
       },
     },
     include: { renter: true },

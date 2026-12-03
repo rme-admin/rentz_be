@@ -173,6 +173,31 @@ router.patch("/manual/:userId/review", requireAuth, requireAdminOrPerm("users-ek
   const effectiveAge = effectiveDob ? calculateAgeFromDob(effectiveDob) : Number(existing.age || 0);
   const effectiveName = data.agentEnteredName || (existing.verifiedName as string) || "";
 
+  const reviewerUser = req.user as typeof req.user & { rbacRole?: { name?: string } | null };
+  const reviewedByName =
+    `${req.user!.firstName} ${req.user!.lastName}`.trim() || req.user!.email;
+  const reviewedByRole =
+    reviewerUser.rbacRole?.name
+      ? `${req.user!.role} (${reviewerUser.rbacRole.name})`
+      : req.user!.role;
+
+  const prevReview = existing.manualReview as { reviewHistory?: Record<string, unknown>[] } | undefined;
+  const prevHistory = Array.isArray(prevReview?.reviewHistory) ? prevReview.reviewHistory : [];
+  const currentRoundEntry = {
+    round: prevHistory.length + 1,
+    decision: data.decision,
+    reviewedById: req.user!.id,
+    reviewedByName,
+    reviewedByEmail: req.user!.email,
+    reviewedByRole,
+    reviewedAt: now.toISOString(),
+    notes: data.notes,
+    needInfoType: data.decision === "NEED_INFO" ? data.needInfoType : undefined,
+    needInfoPrompt: data.decision === "NEED_INFO" ? data.needInfoPrompt : undefined,
+    rejectionReason: data.decision === "REJECTED" ? data.rejectionReason : undefined,
+    criteriaResults: data.criteriaResults,
+  };
+
   const manualReview = {
     decision: data.decision,
     agentEnteredName: effectiveName,
@@ -186,7 +211,12 @@ router.patch("/manual/:userId/review", requireAuth, requireAdminOrPerm("users-ek
     notes: data.notes,
     criteriaResults: data.criteriaResults,
     reviewedBy: req.user!.email,
+    reviewedById: req.user!.id,
+    reviewedByName,
+    reviewedByEmail: req.user!.email,
+    reviewedByRole,
     reviewedAt: now.toISOString(),
+    reviewHistory: [...prevHistory, currentRoundEntry] as import("../../generated/prisma/client").Prisma.InputJsonValue,
   };
 
   const ekycData = {
