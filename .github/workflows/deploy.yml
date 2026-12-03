@@ -36,6 +36,13 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Apply schema to database
+        if: github.event_name != 'pull_request'
+        # No --accept-data-loss: a change that would drop data fails here and stops the deploy
+        run: npx prisma db push --config prisma7.config.ts
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+
       - name: Assemble AppSail bundle
         if: github.event_name != 'pull_request'
         run: |
