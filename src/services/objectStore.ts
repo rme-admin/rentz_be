@@ -3,7 +3,8 @@ import { createReadStream, createWriteStream, existsSync } from "fs";
 import { mkdir, rename, unlink } from "fs/promises";
 import { dirname, relative, resolve, sep } from "path";
 import { pipeline } from "stream/promises";
-import * as catalyst from "zcatalyst-sdk-node";
+// Default import: `import * as` drops `initialize` under esModuleInterop (it isn't an own property)
+import catalyst from "zcatalyst-sdk-node";
 
 /**
  * Durable copies of uploaded files in Catalyst Stratus.
