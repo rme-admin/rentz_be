@@ -9,35 +9,64 @@ import { serializeUser } from "../utils/serializers";
 const router = Router();
 
 const DEFAULT_PERMISSIONS = [
-  { key: "dashboard", label: "Dashboard Overview", pageKey: "dashboard", apiPattern: "/api/rentals" },
-  { key: "users-list", label: "Renters Directory", pageKey: "users-list", apiPattern: "/api/users" },
+  // Page / Navigation Permissions
+  { key: "dashboard", label: "Dashboard Overview (View)", pageKey: "dashboard", apiPattern: "/api/rentals" },
+  { key: "users-list", label: "Renters Directory (View)", pageKey: "users-list", apiPattern: "/api/users" },
   { key: "users-add", label: "Add New Renter", pageKey: "users-add", apiPattern: "/api/users" },
-  { key: "providers-list", label: "Lenders Directory", pageKey: "providers-list", apiPattern: "/api/users" },
+  { key: "providers-list", label: "Lenders Directory (View)", pageKey: "providers-list", apiPattern: "/api/users" },
   { key: "providers-add", label: "Add New Lender", pageKey: "providers-add", apiPattern: "/api/users" },
-  { key: "official-listing", label: "RentZ Official Fleet", pageKey: "official-listing", apiPattern: "/api/items" },
-  { key: "orders", label: "Orders, Agreements & Returns", pageKey: "orders", apiPattern: "/api/rentals" },
-  { key: "requests-ekyc", label: "Rental 2nd-Level eKYC Verification", pageKey: "requests-ekyc", apiPattern: "/api/rentals" },
-  { key: "requests-provider", label: "Lender Registration KYC", pageKey: "requests-provider", apiPattern: "/api/users" },
-  { key: "requests-listing", label: "Add to Listing Approvals", pageKey: "requests-listing", apiPattern: "/api/items" },
-  { key: "master-hubs", label: "RentZ Hubs & Map Setup", pageKey: "master-hubs", apiPattern: "/api/hubs" },
-  { key: "master-categories", label: "Product Categories", pageKey: "master-categories", apiPattern: "/api/categories" },
-  { key: "master-docs", label: "Identity Doc Types", pageKey: "master-docs", apiPattern: "/api/config" },
-  { key: "master-fees", label: "Fees & Commission", pageKey: "master-fees", apiPattern: "/api/config" },
-  { key: "master-razorpay", label: "Razorpay Payment Setup", pageKey: "master-razorpay", apiPattern: "/api/config" },
-  { key: "master-cashfree", label: "Cashfree eKYC & Age Rules", pageKey: "master-cashfree", apiPattern: "/api/config" },
-  { key: "master-smtp", label: "Zoho Mail & SMTP Setup", pageKey: "master-smtp", apiPattern: "/api/config" },
-  { key: "master-pages", label: "Website Pages Content", pageKey: "master-pages", apiPattern: "/api/config" },
-  { key: "master-contact", label: "Contact Us & Enquiries", pageKey: "master-contact", apiPattern: "/api/enquiries" },
+  { key: "official-listing", label: "Product Listing: Official Listing (View/Add)", pageKey: "official-listing", apiPattern: "/api/items" },
+  { key: "lender-listings", label: "Product Listing: Lender Listings (View)", pageKey: "lender-listings", apiPattern: "/api/items" },
+  { key: "orders", label: "Orders, Agreements & Returns (View)", pageKey: "orders", apiPattern: "/api/rentals" },
+  { key: "requests-ekyc", label: "Rental 2nd-Level eKYC Queue (View)", pageKey: "requests-ekyc", apiPattern: "/api/rentals" },
+  { key: "requests-provider", label: "Lender Registration KYC (View)", pageKey: "requests-provider", apiPattern: "/api/users" },
+  { key: "requests-listing", label: "Product Listing: Listing Approvals (View)", pageKey: "requests-listing", apiPattern: "/api/items" },
+  { key: "master-hubs", label: "RentZ Hubs (View)", pageKey: "master-hubs", apiPattern: "/api/hubs" },
+  { key: "master-categories", label: "Product Categories (View)", pageKey: "master-categories", apiPattern: "/api/categories" },
+  { key: "master-docs", label: "Identity Doc Types (View)", pageKey: "master-docs", apiPattern: "/api/config" },
+  { key: "master-fees", label: "Fees & Commission (View)", pageKey: "master-fees", apiPattern: "/api/config" },
+  { key: "master-razorpay", label: "Razorpay Payment Setup (View)", pageKey: "master-razorpay", apiPattern: "/api/config" },
+  { key: "master-cashfree", label: "Cashfree eKYC & Age Rules (View)", pageKey: "master-cashfree", apiPattern: "/api/config" },
+  { key: "master-smtp", label: "Zoho Mail & SMTP Setup (View)", pageKey: "master-smtp", apiPattern: "/api/config" },
+  { key: "master-pages", label: "Website Pages Content (View)", pageKey: "master-pages", apiPattern: "/api/config" },
+  { key: "master-faq", label: "Help & FAQs (View)", pageKey: "master-faq", apiPattern: "/api/config" },
+  { key: "master-contact", label: "Contact Us & Enquiries (View)", pageKey: "master-contact", apiPattern: "/api/enquiries" },
+  { key: "access-users", label: "Accesses: Employee Users", pageKey: "access-users", apiPattern: "/api/rbac" },
+  { key: "access-roles", label: "Accesses: Roles", pageKey: "access-roles", apiPattern: "/api/rbac" },
+  { key: "access-permissions", label: "Accesses: Permissions", pageKey: "access-permissions", apiPattern: "/api/rbac" },
+
+  // Granular Action Permissions (Status Changes, Editing, Approvals, Deletion)
+  { key: "users-status", label: "Action: Enable/Disable Renter & Request Re-KYC", pageKey: "users-list", apiPattern: "/api/users" },
+  { key: "users-delete", label: "Action: Delete Renter Account", pageKey: "users-list", apiPattern: "/api/users" },
+  { key: "users-ekyc-action", label: "Action: Review Manual Account eKYC", pageKey: "requests-ekyc", apiPattern: "/api/ekyc" },
+  { key: "providers-status", label: "Action: Enable/Disable Lender Account", pageKey: "providers-list", apiPattern: "/api/users" },
+  { key: "items-create", label: "Action: Add Official Fleet Item", pageKey: "official-listing", apiPattern: "/api/items" },
+  { key: "items-edit", label: "Action: Edit / Change Status of Product Listing", pageKey: "official-listing", apiPattern: "/api/items" },
+  { key: "items-delete", label: "Action: Delete Product Listing", pageKey: "official-listing", apiPattern: "/api/items" },
+  { key: "orders-extend", label: "Action: Extend Rental Period", pageKey: "orders", apiPattern: "/api/rentals" },
+  { key: "orders-settle", label: "Action: Settle Return / Reject Return", pageKey: "orders", apiPattern: "/api/rentals" },
+  { key: "orders-delete", label: "Action: Delete Rental Order", pageKey: "orders", apiPattern: "/api/rentals" },
+  { key: "requests-ekyc-action", label: "Action: Approve / Need Info / Reject Rental eKYC", pageKey: "requests-ekyc", apiPattern: "/api/rentals" },
+  { key: "requests-provider-action", label: "Action: Approve / Reject Lender KYC", pageKey: "requests-provider", apiPattern: "/api/users" },
+  { key: "requests-listing-action", label: "Action: Approve / Reject Listing Request", pageKey: "requests-listing", apiPattern: "/api/items" },
+  { key: "master-hubs-edit", label: "Action: Add / Edit / Toggle / Delete Hubs", pageKey: "master-hubs", apiPattern: "/api/hubs" },
+  { key: "master-categories-edit", label: "Action: Add / Edit / Delete Product Categories", pageKey: "master-categories", apiPattern: "/api/categories" },
+  { key: "master-docs-edit", label: "Action: Add / Edit / Delete Identity Doc Types", pageKey: "master-docs", apiPattern: "/api/config" },
+  { key: "master-fees-edit", label: "Action: Update Fees & Commission", pageKey: "master-fees", apiPattern: "/api/config" },
+  { key: "master-razorpay-edit", label: "Action: Update Razorpay Payment Setup", pageKey: "master-razorpay", apiPattern: "/api/config" },
+  { key: "master-cashfree-edit", label: "Action: Update Cashfree eKYC & Verification Criteria", pageKey: "master-cashfree", apiPattern: "/api/config" },
+  { key: "master-smtp-edit", label: "Action: Update & Test Zoho Mail / SMTP Setup", pageKey: "master-smtp", apiPattern: "/api/config" },
+  { key: "master-pages-edit", label: "Action: Edit Website Pages Content", pageKey: "master-pages", apiPattern: "/api/config" },
+  { key: "master-faq-edit", label: "Action: Add / Edit / Delete Help FAQs", pageKey: "master-faq", apiPattern: "/api/config" },
+  { key: "master-contact-reply", label: "Action: Change Enquiry Status & Reply via Mail", pageKey: "master-contact", apiPattern: "/api/enquiries" },
+  { key: "master-contact-delete", label: "Action: Delete Contact Enquiry", pageKey: "master-contact", apiPattern: "/api/enquiries" },
 ];
 
 async function ensureDefaultPermissions() {
-  const count = await prisma.rbacPermission.count();
-  if (count === 0) {
-    await prisma.rbacPermission.createMany({
-      data: DEFAULT_PERMISSIONS,
-      skipDuplicates: true,
-    });
-  }
+  await prisma.rbacPermission.createMany({
+    data: DEFAULT_PERMISSIONS,
+    skipDuplicates: true,
+  });
 }
 
 router.get("/permissions", requireAuth, requireRole("admin"), async (_req, res) => {

@@ -96,6 +96,7 @@ export function serializeItem(item: ItemWithRelations) {
       phone: item.ownerPhone ?? item.owner?.phone ?? undefined,
     },
     featured: item.featured,
+    createdAt: item.createdAt.toISOString(),
   };
 }
 

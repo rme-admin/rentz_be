@@ -160,3 +160,33 @@ export function requireRole(...roles: UserRole[]) {
     res.status(403).json({ error: "Insufficient permissions" });
   };
 }
+
+/**
+ * Allows super admins unconditionally, and employees only when their assigned
+ * RbacRole contains "*" or at least one of the specified permission keys.
+ */
+export function requireAdminOrPerm(...requiredPerms: string[]) {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    if (!req.user) {
+      res.status(401).json({ error: "Authentication required" });
+      return;
+    }
+    if (req.user.role === "admin") {
+      next();
+      return;
+    }
+    if (req.user.role === "employee") {
+      const userWithRole = req.user as typeof req.user & {
+        rbacRole?: { permissions: unknown } | null;
+      };
+      const perms = Array.isArray(userWithRole.rbacRole?.permissions)
+        ? (userWithRole.rbacRole!.permissions as string[])
+        : [];
+      if (perms.includes("*") || requiredPerms.some((k) => perms.includes(k))) {
+        next();
+        return;
+      }
+    }
+    res.status(403).json({ error: "Insufficient permissions" });
+  };
+}

@@ -37,10 +37,11 @@ const registerSchema = z.object({
   firstName: z.string().min(1),
   lastName: z.string().min(1),
   phone: z.string().min(5),
-  address: z.string().min(1),
+  address: z.string().optional().default(""),
   status: z.enum(["Student", "Employed", "Self-Employed", "Other"]).default("Employed"),
   gender: z.enum(["Male", "Female", "Other"]).default("Other"),
   role: z.enum(["renter", "owner"]).default("renter"),
+  termsAccepted: z.boolean().optional(),
   deviceName: z.string().optional(),
 });
 
@@ -162,6 +163,9 @@ router.post("/google", async (req, res) => {
 
 router.post("/register", async (req, res) => {
   const data = registerSchema.parse(req.body);
+  if (!data.termsAccepted) {
+    throw new AppError("Please accept the Terms & Conditions to register.", 400);
+  }
   const normalizedEmail = data.email.toLowerCase().trim();
 
   const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
@@ -184,6 +188,8 @@ router.post("/register", async (req, res) => {
       role: data.role,
       isEmailVerified: true,
       isActive: true,
+      termsAccepted: true,
+      termsAcceptedAt: new Date(),
       ownerKycStatus: "NOT_APPLIED",
       kycDocuments: [],
     },
@@ -206,7 +212,7 @@ router.post("/refresh", async (req, res) => {
 
   const session = await prisma.session.findUnique({
     where: { refreshTokenHash: tokenHash },
-    include: { user: true },
+    include: { user: { include: { rbacRole: true } } },
   });
 
   if (!session || session.revokedAt !== null || session.expiresAt < new Date()) {
