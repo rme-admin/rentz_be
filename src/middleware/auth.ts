@@ -84,7 +84,10 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     const decoded = jwt.verify(token, env.JWT_ACCESS_SECRET) as AccessJwtPayload;
 
     const [user, session] = await Promise.all([
-      prisma.user.findUnique({ where: { id: decoded.userId } }),
+      prisma.user.findUnique({
+        where: { id: decoded.userId },
+        include: { rbacRole: true },
+      }),
       decoded.sessionId
         ? prisma.session.findUnique({ where: { id: decoded.sessionId } })
         : Promise.resolve(null),
@@ -109,15 +112,51 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 }
 
 export function requireRole(...roles: UserRole[]) {
-  return (req: Request, res: Response, next: NextFunction) => {
+  return async (req: Request, res: Response, next: NextFunction) => {
     if (!req.user) {
       res.status(401).json({ error: "Authentication required" });
       return;
     }
-    if (!roles.includes(req.user.role)) {
-      res.status(403).json({ error: "Insufficient permissions" });
+    if (roles.includes(req.user.role)) {
+      next();
       return;
     }
-    next();
+
+    // Allow employee role on admin-protected endpoints if their RbacRole grants access
+    if (req.user.role === "employee" && roles.includes("admin")) {
+      const userWithRole = req.user as typeof req.user & {
+        rbacRole?: { permissions: unknown } | null;
+      };
+      const perms = Array.isArray(userWithRole.rbacRole?.permissions)
+        ? (userWithRole.rbacRole!.permissions as string[])
+        : [];
+      if (perms.includes("*")) {
+        next();
+        return;
+      }
+      if (perms.length > 0) {
+        // Allow GET bootstrap/read endpoints needed to render permitted dashboard pages,
+        // or check explicit apiPattern match
+        if (req.method === "GET" && !req.originalUrl.startsWith("/api/rbac")) {
+          next();
+          return;
+        }
+        const matchedPerms = await prisma.rbacPermission.findMany({
+          where: { key: { in: perms } },
+        });
+        const url = req.originalUrl;
+        const allowed = matchedPerms.some((p) => {
+          if (!p.apiPattern) return false;
+          const prefix = p.apiPattern.replace(/\*+$/, "");
+          return url.startsWith(prefix);
+        });
+        if (allowed) {
+          next();
+          return;
+        }
+      }
+    }
+
+    res.status(403).json({ error: "Insufficient permissions" });
   };
 }

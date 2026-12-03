@@ -11,6 +11,7 @@ enum UserRole {
   renter
   owner
   admin
+  employee
 }
 
 enum KycStatus {
@@ -50,6 +51,8 @@ model User {
   status          String          @default("Employed")
   gender          String          @default("Other")
   role            UserRole        @default(renter)
+  rbacRoleId      String?
+  rbacRole        RbacRole?       @relation(fields: [rbacRoleId], references: [id], onDelete: SetNull)
   isEmailVerified Boolean         @default(true)
   isActive        Boolean         @default(true)
   ownerKycStatus  KycStatus       @default(NOT_APPLIED)
@@ -91,6 +94,9 @@ model PickupHub {
   timings   String
   phone     String?
   city      String?
+  lat       Float?
+  lng       Float?
+  radiusKm  Float           @default(10)
   isActive  Boolean         @default(true)
   createdAt DateTime        @default(now())
   updatedAt DateTime        @updatedAt
@@ -256,4 +262,27 @@ model ContactEnquiry {
   createdAt   DateTime @default(now())
 
   @@map("contact_enquiries")
+}
+
+model RbacPermission {
+  id         String   @id @default(cuid())
+  key        String   @unique
+  label      String
+  pageKey    String?
+  apiPattern String?
+  createdAt  DateTime @default(now())
+
+  @@map("rbac_permissions")
+}
+
+model RbacRole {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?  @db.Text
+  permissions Json     @default("[]")
+  users       User[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("rbac_roles")
 }

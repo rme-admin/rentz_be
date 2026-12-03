@@ -6,7 +6,19 @@ import type {
   RentalRequest,
 } from "../../generated/prisma/client";
 
-export function serializeUser(user: User) {
+export type UserWithRbac = User & {
+  rbacRole?: {
+    id: string;
+    name: string;
+    permissions: unknown;
+  } | null;
+};
+
+export function serializeUser(user: UserWithRbac) {
+  const rbacPermissions = Array.isArray(user.rbacRole?.permissions)
+    ? (user.rbacRole!.permissions as string[])
+    : [];
+
   return {
     id: user.id,
     email: user.email,
@@ -17,6 +29,9 @@ export function serializeUser(user: User) {
     status: user.status,
     gender: user.gender,
     role: user.role,
+    rbacRoleId: user.rbacRoleId ?? undefined,
+    rbacRoleName: user.rbacRole?.name ?? undefined,
+    rbacPermissions,
     isEmailVerified: user.isEmailVerified,
     isActive: user.isActive,
     ownerKycStatus: user.ownerKycStatus,

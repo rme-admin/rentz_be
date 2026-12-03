@@ -86,9 +86,15 @@ router.put("/:id", requireAuth, async (req, res) => {
   }
 
   const data = createUserSchema.partial().parse(req.body);
+  const canUpdateEmail =
+    req.user!.role === "admin" || req.user!.email.endsWith("@phone.rentz.local");
   const updated = await prisma.user.update({
     where: { id },
     data: {
+      ...(canUpdateEmail && data.email !== undefined && {
+        email: data.email.toLowerCase().trim(),
+        isEmailVerified: true,
+      }),
       ...(data.firstName !== undefined && { firstName: data.firstName }),
       ...(data.lastName !== undefined && { lastName: data.lastName }),
       ...(data.phone !== undefined && { phone: data.phone }),

@@ -5,6 +5,7 @@ import { requireAuth } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeUser } from "../utils/serializers";
 import {
+  calculateAgeFromDob,
   fetchCashfreeDigiLockerAadhaar,
   getCashfreeConfigFromDb,
   initCashfreeDigiLocker,
@@ -13,6 +14,57 @@ import {
 } from "../services/cashfree.service";
 
 const router = Router();
+
+router.post("/manual/submit", requireAuth, async (req, res) => {
+  const data = z
+    .object({
+      verifiedName: z.string().min(2),
+      dob: z.string().min(4),
+      aadhaarLast4: z.string().regex(/^\d{4}$/, "Enter last 4 digits of Aadhaar"),
+      documentUrl: z.string().min(1),
+      photoUrl: z.string().optional(),
+      panNumber: z
+        .string()
+        .regex(/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/, "Invalid PAN format")
+        .optional()
+        .or(z.literal("")),
+    })
+    .parse(req.body);
+
+  const cashfreeCfg = await getCashfreeConfigFromDb();
+  const age = calculateAgeFromDob(data.dob);
+  const existing = (req.user!.ekycData as Record<string, unknown> | null) || {};
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + cashfreeCfg.ekycExpiryDays * 86400000);
+  const cleanPan = data.panNumber ? data.panNumber.toUpperCase().trim() : "";
+
+  const ekycData = {
+    ...existing,
+    status: "VERIFIED",
+    verificationMode: "manual",
+    digilockerVerified: true,
+    verifiedName: data.verifiedName.trim(),
+    dob: data.dob,
+    age,
+    aadhaarLast4: data.aadhaarLast4,
+    documentUrl: data.documentUrl,
+    photoUrl: data.photoUrl || (existing.photoUrl as string | undefined) || "",
+    panNumber: cleanPan || (existing.panNumber as string | undefined) || undefined,
+    panVerified: cleanPan ? age >= 18 : Boolean(existing.panVerified),
+    panRegisteredName: cleanPan ? data.verifiedName.trim() : (existing.panRegisteredName as string | undefined),
+    bankVerified: Boolean(existing.bankVerified),
+    verifiedAt: now.toISOString(),
+    ekycExpiresAt: expiresAt.toISOString(),
+    forceReverify: false,
+  };
+
+  const updated = await prisma.user.update({
+    where: { id: req.user!.id },
+    data: { ekycData },
+  });
+
+  res.json({ user: serializeUser(updated) });
+});
 
 router.post("/digilocker/init", requireAuth, async (req, res) => {
   const { redirectUrl } = z
@@ -82,7 +134,15 @@ router.post("/pan/verify", requireAuth, async (req, res) => {
     throw new AppError("PAN verification is available for users aged 18+.", 400);
   }
 
-  const verified = await verifyCashfreePan(data);
+  const cashfreeCfg = await getCashfreeConfigFromDb();
+  const verified =
+    cashfreeCfg.ekycMode === "manual" && (!cashfreeCfg.clientId || !cashfreeCfg.clientSecret)
+      ? {
+          verified: true,
+          registeredName: data.name.trim(),
+          panNumber: data.panNumber.toUpperCase().trim(),
+        }
+      : await verifyCashfreePan(data);
 
   const ekycData = {
     ...existing,
@@ -111,7 +171,16 @@ router.post("/bank/verify", requireAuth, async (req, res) => {
     .parse(req.body);
 
   const existing = (req.user!.ekycData as Record<string, unknown> | null) || {};
-  const verified = await verifyCashfreeBank(data);
+  const cashfreeCfg = await getCashfreeConfigFromDb();
+  const verified =
+    cashfreeCfg.ekycMode === "manual" && (!cashfreeCfg.clientId || !cashfreeCfg.clientSecret)
+      ? {
+          verified: true,
+          nameAtBank: data.name.trim(),
+          accountLast4: data.accountNumber.slice(-4),
+          ifsc: data.ifsc.toUpperCase().trim(),
+        }
+      : await verifyCashfreeBank(data);
 
   const ekycData = {
     ...existing,

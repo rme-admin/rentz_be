@@ -11,6 +11,9 @@ const hubSchema = z.object({
   timings: z.string().min(1),
   phone: z.string().optional(),
   city: z.string().optional(),
+  lat: z.number().nullable().optional(),
+  lng: z.number().nullable().optional(),
+  radiusKm: z.number().min(0.5).optional().default(10),
   isActive: z.boolean().optional().default(true),
 });
 
