@@ -345,16 +345,23 @@ router.post("/send-mobile-otp", async (req, res) => {
   });
 
   let sentToEmail = false;
+  let maskedEmail = "";
   if (existingUser && existingUser.email && !existingUser.email.endsWith("@phone.rentz.local")) {
     await sendVerificationOtpEmail(existingUser.email, code).catch(() => {});
     sentToEmail = true;
+    const [local, domain] = existingUser.email.split("@");
+    const maskedLocal =
+      local.length <= 2
+        ? `${local[0] || "*"}***`
+        : `${local.slice(0, 2)}***${local.slice(-1)}`;
+    maskedEmail = domain ? `${maskedLocal}@${domain}` : maskedLocal;
   }
 
   res.json({
     ok: true,
     sentToEmail,
     message: sentToEmail
-      ? `OTP sent to ${normalizedPhone} and your registered email (${existingUser!.email}).`
+      ? `OTP sent to ${normalizedPhone} and your registered email (${maskedEmail}).`
       : `OTP sent to ${normalizedPhone}.`,
   });
 });
