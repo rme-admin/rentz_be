@@ -1,8 +1,9 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth, requireRole } from "../middleware/auth";
+import { requireAuth, requireRole, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
+import { renderRentzEmailHtml, sendEmail } from "../services/email.service";
 
 const router = Router();
 
@@ -20,7 +21,7 @@ router.post("/", async (req, res) => {
     data: {
       id: `ENQ-${Date.now().toString().slice(-5)}`,
       ...data,
-      status: "NEW",
+      status: "PENDING",
     },
   });
   res.status(201).json({
@@ -43,7 +44,87 @@ router.get("/", requireAuth, requireRole("admin"), async (_req, res) => {
   });
 });
 
-router.patch("/:id/toggle", requireAuth, requireRole("admin"), async (req, res) => {
+router.patch("/:id/status", requireAuth, requireAdminOrPerm("master-contact-reply"), async (req, res) => {
+  const id = String(req.params.id);
+  const { status } = z
+    .object({
+      status: z.enum(["PENDING", "ON_HOLD", "RESOLVED", "NEW"]),
+    })
+    .parse(req.body);
+
+  const existing = await prisma.contactEnquiry.findUnique({ where: { id } });
+  if (!existing) {
+    throw new AppError("Enquiry not found", 404);
+  }
+  const updated = await prisma.contactEnquiry.update({
+    where: { id },
+    data: { status },
+  });
+  res.json({
+    enquiry: {
+      ...updated,
+      createdAt: updated.createdAt.toISOString(),
+    },
+  });
+});
+
+router.post("/:id/reply", requireAuth, requireAdminOrPerm("master-contact-reply"), async (req, res) => {
+  const id = String(req.params.id);
+  const { subject, message, status } = z
+    .object({
+      subject: z.string().optional(),
+      message: z.string().min(2),
+      status: z.enum(["PENDING", "ON_HOLD", "RESOLVED"]).optional().default("RESOLVED"),
+    })
+    .parse(req.body);
+
+  const existing = await prisma.contactEnquiry.findUnique({ where: { id } });
+  if (!existing) {
+    throw new AppError("Enquiry not found", 404);
+  }
+
+  const emailSubject = subject?.trim() || `Re: RentZ Enquiry ${existing.id} (${existing.enquiryType})`;
+  const safeHtmlMessage = message
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\n/g, "<br/>");
+
+  const emailRes = await sendEmail({
+    to: existing.email,
+    subject: emailSubject,
+    html: renderRentzEmailHtml({
+      title: `Response to your enquiry (${existing.id})`,
+      bodyHtml: `
+        <p style="margin:0 0 12px;">Hi ${existing.name},</p>
+        <p style="margin:0 0 14px;">Thank you for reaching out to RentZ regarding <strong>${existing.enquiryType}</strong>.</p>
+        <div style="padding:14px 16px;background-color:#f8fafc;border-left:3px solid #118C0D;border-radius:8px;margin-bottom:14px;">
+          ${safeHtmlMessage}
+        </div>
+      `,
+    }),
+    text: `Hi ${existing.name},\n\n${message}\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
+  });
+
+  if (!emailRes.sent) {
+    throw new AppError(emailRes.reason || "Failed to send enquiry reply email.", 500);
+  }
+
+  const updated = await prisma.contactEnquiry.update({
+    where: { id },
+    data: { status },
+  });
+
+  res.json({
+    sent: true,
+    enquiry: {
+      ...updated,
+      createdAt: updated.createdAt.toISOString(),
+    },
+  });
+});
+
+router.patch("/:id/toggle", requireAuth, requireAdminOrPerm("master-contact-reply"), async (req, res) => {
   const id = String(req.params.id);
   const existing = await prisma.contactEnquiry.findUnique({ where: { id } });
   if (!existing) {
@@ -61,7 +142,7 @@ router.patch("/:id/toggle", requireAuth, requireRole("admin"), async (req, res) 
   });
 });
 
-router.delete("/:id", requireAuth, requireRole("admin"), async (req, res) => {
+router.delete("/:id", requireAuth, requireAdminOrPerm("master-contact-delete"), async (req, res) => {
   const id = String(req.params.id);
   await prisma.contactEnquiry.delete({ where: { id } });
   res.json({ success: true });

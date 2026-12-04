@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth, requireRole } from "../middleware/auth";
+import { requireAuth, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeItem } from "../utils/serializers";
 import { slugify } from "../utils/slugify";
@@ -243,7 +243,7 @@ router.put("/:id", requireAuth, async (req, res) => {
   res.json({ item: serializeItem(updated) });
 });
 
-router.patch("/:id/review", requireAuth, requireRole("admin"), async (req, res) => {
+router.patch("/:id/review", requireAuth, requireAdminOrPerm("requests-listing-action"), async (req, res) => {
   const id = String(req.params.id);
   const { status } = z.object({ status: z.enum(["approved", "rejected"]) }).parse(req.body);
 

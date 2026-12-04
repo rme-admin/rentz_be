@@ -11,6 +11,7 @@ enum UserRole {
   renter
   owner
   admin
+  employee
 }
 
 enum KycStatus {
@@ -50,8 +51,12 @@ model User {
   status          String          @default("Employed")
   gender          String          @default("Other")
   role            UserRole        @default(renter)
+  rbacRoleId      String?
+  rbacRole        RbacRole?       @relation(fields: [rbacRoleId], references: [id], onDelete: SetNull)
   isEmailVerified Boolean         @default(true)
   isActive        Boolean         @default(true)
+  termsAccepted   Boolean         @default(false)
+  termsAcceptedAt DateTime?
   ownerKycStatus  KycStatus       @default(NOT_APPLIED)
   kycDocuments    Json            @default("[]")
   ekycData        Json?
@@ -63,6 +68,7 @@ model User {
   rentalRequests  RentalRequest[]
   wishlistItems   WishlistItem[]
   sessions        Session[]
+  ekycRecords     EkycRecord[]
 
   @@map("users")
 }
@@ -91,6 +97,9 @@ model PickupHub {
   timings   String
   phone     String?
   city      String?
+  lat       Float?
+  lng       Float?
+  radiusKm  Float           @default(10)
   isActive  Boolean         @default(true)
   createdAt DateTime        @default(now())
   updatedAt DateTime        @updatedAt
@@ -256,4 +265,60 @@ model ContactEnquiry {
   createdAt   DateTime @default(now())
 
   @@map("contact_enquiries")
+}
+
+model RbacPermission {
+  id         String   @id @default(cuid())
+  key        String   @unique
+  label      String
+  pageKey    String?
+  apiPattern String?
+  createdAt  DateTime @default(now())
+
+  @@map("rbac_permissions")
+}
+
+model RbacRole {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?  @db.Text
+  permissions Json     @default("[]")
+  users       User[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("rbac_roles")
+}
+
+model EkycRecord {
+  id                    String    @id @default(cuid())
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  isActive              Boolean   @default(true)
+  status                String    @default("PENDING_MANUAL_REVIEW")
+  verificationMode      String    @default("manual")
+  verifiedName          String?
+  dob                   String?
+  age                   Int?
+  aadhaarNumber         String?
+  aadhaarLast4          String?
+  aadhaarDocUrl         String?   @db.Text
+  panNumber             String?
+  panDocUrl             String?   @db.Text
+  panVerified           Boolean   @default(false)
+  photoUrl              String?   @db.LongText
+  manualReview          Json?
+  needInfoType          String?
+  needInfoPrompt        String?   @db.Text
+  additionalInfoText    String?   @db.Text
+  additionalInfoFileUrl String?   @db.Text
+  rejectionReason       String?   @db.Text
+  verifiedAt            DateTime?
+  expiresAt             DateTime?
+  archivedAt            DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId, isActive])
+  @@map("ekyc_records")
 }

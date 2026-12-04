@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth, requireRole } from "../middleware/auth";
+import { requireAuth, requireAdminOrPerm } from "../middleware/auth";
 
 const router = Router();
 
@@ -11,6 +11,9 @@ const hubSchema = z.object({
   timings: z.string().min(1),
   phone: z.string().optional(),
   city: z.string().optional(),
+  lat: z.number().nullable().optional(),
+  lng: z.number().nullable().optional(),
+  radiusKm: z.number().min(0.5).optional().default(10),
   isActive: z.boolean().optional().default(true),
 });
 
@@ -19,7 +22,7 @@ router.get("/", async (_req, res) => {
   res.json({ hubs });
 });
 
-router.post("/", requireAuth, requireRole("admin"), async (req, res) => {
+router.post("/", requireAuth, requireAdminOrPerm("master-hubs-edit"), async (req, res) => {
   const data = hubSchema.parse(req.body);
   const hub = await prisma.pickupHub.create({
     data: {
@@ -30,7 +33,7 @@ router.post("/", requireAuth, requireRole("admin"), async (req, res) => {
   res.status(201).json({ hub });
 });
 
-router.put("/:id", requireAuth, requireRole("admin"), async (req, res) => {
+router.put("/:id", requireAuth, requireAdminOrPerm("master-hubs-edit"), async (req, res) => {
   const id = String(req.params.id);
   const data = hubSchema.partial().parse(req.body);
   const hub = await prisma.pickupHub.update({
@@ -40,7 +43,7 @@ router.put("/:id", requireAuth, requireRole("admin"), async (req, res) => {
   res.json({ hub });
 });
 
-router.delete("/:id", requireAuth, requireRole("admin"), async (req, res) => {
+router.delete("/:id", requireAuth, requireAdminOrPerm("master-hubs-edit"), async (req, res) => {
   const id = String(req.params.id);
   await prisma.pickupHub.delete({ where: { id } });
   res.json({ success: true });

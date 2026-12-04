@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth, requireRole } from "../middleware/auth";
+import { requireAuth, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { computeRentalCost, ItemRates } from "../utils/rates";
 import { serializeItem, serializeRentalRequest } from "../utils/serializers";
@@ -255,7 +255,7 @@ router.post("/", requireAuth, async (req, res) => {
   res.status(201).json({ request: serializeRentalRequest(created) });
 });
 
-router.patch("/:id/admin-kyc", requireAuth, requireRole("admin"), async (req, res) => {
+router.patch("/:id/admin-kyc", requireAuth, requireAdminOrPerm("requests-ekyc-action"), async (req, res) => {
   const id = String(req.params.id);
   const body = z
     .object({
@@ -285,6 +285,29 @@ router.patch("/:id/admin-kyc", requireAuth, requireRole("admin"), async (req, re
       ? "ADMIN_KYC_NEED_INFO"
       : "REJECTED";
 
+  const reviewerUser = req.user as typeof req.user & { rbacRole?: { name?: string } | null };
+  const reviewedByName =
+    `${req.user!.firstName} ${req.user!.lastName}`.trim() || req.user!.email;
+  const reviewedByRole =
+    reviewerUser.rbacRole?.name
+      ? `${req.user!.role} (${reviewerUser.rbacRole.name})`
+      : req.user!.role;
+  const nowIso = new Date().toISOString();
+  const prevAdminReview = existing.adminKycReview as { reviewHistory?: Record<string, unknown>[] } | null;
+  const prevHistory = Array.isArray(prevAdminReview?.reviewHistory)
+    ? prevAdminReview.reviewHistory
+    : [];
+  const roundEntry = {
+    round: prevHistory.length + 1,
+    status: body.decision,
+    reviewedById: req.user!.id,
+    reviewedByName,
+    reviewedByEmail: req.user!.email,
+    reviewedByRole,
+    reviewedAt: nowIso,
+    notes: body.notes,
+  };
+
   const updated = await prisma.rentalRequest.update({
     where: { id },
     data: {
@@ -301,8 +324,13 @@ router.patch("/:id/admin-kyc", requireAuth, requireRole("admin"), async (req, re
         videoCallRequired: body.videoCallRequired,
         videoCallCompleted: body.videoCallCompleted,
         notes: body.notes,
-        reviewedBy: `${req.user!.firstName} ${req.user!.lastName}`.trim(),
-        reviewedAt: new Date().toISOString(),
+        reviewedBy: reviewedByName,
+        reviewedById: req.user!.id,
+        reviewedByName,
+        reviewedByEmail: req.user!.email,
+        reviewedByRole,
+        reviewedAt: nowIso,
+        reviewHistory: [...prevHistory, roundEntry] as import("../../generated/prisma/client").Prisma.InputJsonValue,
       },
     },
     include: { renter: true },
@@ -627,7 +655,7 @@ router.post("/:id/reject-return", requireAuth, async (req, res) => {
   res.json({ request: serializeRentalRequest(updated) });
 });
 
-router.post("/:id/extend", requireAuth, requireRole("admin"), async (req, res) => {
+router.post("/:id/extend", requireAuth, requireAdminOrPerm("orders-extend"), async (req, res) => {
   const id = String(req.params.id);
   const { newEndDate, extraDays } = z
     .object({
@@ -822,7 +850,7 @@ router.post("/:id/simulate-extra-days", requireAuth, async (req, res) => {
   res.json({ request: serializeRentalRequest(updated) });
 });
 
-router.delete("/:id", requireAuth, requireRole("admin"), async (req, res) => {
+router.delete("/:id", requireAuth, requireAdminOrPerm("orders-delete"), async (req, res) => {
   const id = String(req.params.id);
   await prisma.rentalRequest.delete({ where: { id } });
   res.json({ success: true });

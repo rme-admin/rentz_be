@@ -20,6 +20,7 @@ import {
 
 const passwordResetCodes = new Map<string, { code: string; expiresAt: number }>();
 const registrationOtpCodes = new Map<string, { code: string; expiresAt: number }>();
+const mobileOtpCodes = new Map<string, { code: string; expiresAt: number }>();
 import type { User } from "../../generated/prisma/client";
 
 const router = Router();
@@ -36,10 +37,11 @@ const registerSchema = z.object({
   firstName: z.string().min(1),
   lastName: z.string().min(1),
   phone: z.string().min(5),
-  address: z.string().min(1),
+  address: z.string().optional().default(""),
   status: z.enum(["Student", "Employed", "Self-Employed", "Other"]).default("Employed"),
   gender: z.enum(["Male", "Female", "Other"]).default("Other"),
   role: z.enum(["renter", "owner"]).default("renter"),
+  termsAccepted: z.boolean().optional(),
   deviceName: z.string().optional(),
 });
 
@@ -84,7 +86,10 @@ router.post("/login", async (req, res) => {
     throw new AppError("Password is required", 400);
   }
 
-  const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+  const user = await prisma.user.findUnique({
+    where: { email: normalizedEmail },
+    include: { rbacRole: true },
+  });
   if (!user || !user.passwordHash) {
     throw new AppError("Invalid email or password", 401);
   }
@@ -96,6 +101,41 @@ router.post("/login", async (req, res) => {
   const valid = await bcrypt.compare(password, user.passwordHash);
   if (!valid) {
     throw new AppError("Invalid email or password", 401);
+  }
+
+  const tokens = await createDeviceSession(user, req, deviceName);
+  res.json({
+    user: serializeUser(user),
+    token: tokens.accessToken,
+    ...tokens,
+  });
+});
+
+router.post("/emp-login", async (req, res) => {
+  const { email, password, deviceName } = loginSchema.parse(req.body);
+  const normalizedEmail = email.toLowerCase().trim();
+
+  if (!password) {
+    throw new AppError("Password is required", 400);
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { email: normalizedEmail },
+    include: { rbacRole: true },
+  });
+  if (!user || !user.passwordHash) {
+    throw new AppError("Invalid employee email or password", 401);
+  }
+  if (user.role !== "employee" && user.role !== "admin") {
+    throw new AppError("Access denied: Employee or Admin account required.", 403);
+  }
+  if (!user.isActive) {
+    throw new AppError("Account is deactivated. Contact administrator.", 403);
+  }
+
+  const valid = await bcrypt.compare(password, user.passwordHash);
+  if (!valid) {
+    throw new AppError("Invalid employee email or password", 401);
   }
 
   const tokens = await createDeviceSession(user, req, deviceName);
@@ -123,6 +163,9 @@ router.post("/google", async (req, res) => {
 
 router.post("/register", async (req, res) => {
   const data = registerSchema.parse(req.body);
+  if (!data.termsAccepted) {
+    throw new AppError("Please accept the Terms & Conditions to register.", 400);
+  }
   const normalizedEmail = data.email.toLowerCase().trim();
 
   const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
@@ -145,6 +188,8 @@ router.post("/register", async (req, res) => {
       role: data.role,
       isEmailVerified: true,
       isActive: true,
+      termsAccepted: true,
+      termsAcceptedAt: new Date(),
       ownerKycStatus: "NOT_APPLIED",
       kycDocuments: [],
     },
@@ -167,7 +212,7 @@ router.post("/refresh", async (req, res) => {
 
   const session = await prisma.session.findUnique({
     where: { refreshTokenHash: tokenHash },
-    include: { user: true },
+    include: { user: { include: { rbacRole: true } } },
   });
 
   if (!session || session.revokedAt !== null || session.expiresAt < new Date()) {
@@ -262,6 +307,120 @@ router.delete("/sessions/:sessionId", requireAuth, async (req, res) => {
   res.json({ success: true });
 });
 
+function parsePhoneWithCountryCode(rawPhone: string) {
+  const trimmed = rawPhone.trim();
+  const match = trimmed.match(/^(\+\d{1,4})\s*(.+)$/);
+  const dialCode = match ? match[1] : "+91";
+  const nationalPart = match ? match[2] : trimmed;
+  const nationalDigits = nationalPart.replace(/\D/g, "");
+  if (nationalDigits.length < 6 || nationalDigits.length > 15) {
+    throw new AppError("Please enter a valid mobile number.", 400);
+  }
+  return {
+    dialCode,
+    nationalDigits,
+    normalizedPhone: `${dialCode} ${nationalDigits}`,
+    otpKey: `${dialCode.replace(/\D/g, "")}:${nationalDigits}`,
+  };
+}
+
+router.post("/send-mobile-otp", async (req, res) => {
+  const { phone } = z.object({ phone: z.string().min(6) }).parse(req.body);
+  const { dialCode, nationalDigits, normalizedPhone, otpKey } = parsePhoneWithCountryCode(phone);
+  const code = Math.floor(100000 + Math.random() * 900000).toString();
+  mobileOtpCodes.set(otpKey, {
+    code,
+    expiresAt: Date.now() + 10 * 60 * 1000,
+  });
+  console.log(`[RentZ Mobile OTP] ${normalizedPhone}: ${code}`);
+
+  const existingUser = await prisma.user.findFirst({
+    where: {
+      OR: [
+        { phone: normalizedPhone },
+        { phone: nationalDigits },
+        { phone: `${dialCode}${nationalDigits}` },
+      ],
+    },
+  });
+
+  let sentToEmail = false;
+  let maskedEmail = "";
+  if (existingUser && existingUser.email && !existingUser.email.endsWith("@phone.rentz.local")) {
+    await sendVerificationOtpEmail(existingUser.email, code).catch(() => {});
+    sentToEmail = true;
+    const [local, domain] = existingUser.email.split("@");
+    const maskedLocal =
+      local.length <= 2
+        ? `${local[0] || "*"}***`
+        : `${local.slice(0, 2)}***${local.slice(-1)}`;
+    maskedEmail = domain ? `${maskedLocal}@${domain}` : maskedLocal;
+  }
+
+  res.json({
+    ok: true,
+    sentToEmail,
+    message: sentToEmail
+      ? `OTP sent to ${normalizedPhone} and your registered email (${maskedEmail}).`
+      : `OTP sent to ${normalizedPhone}.`,
+  });
+});
+
+router.post("/login-mobile", async (req, res) => {
+  const { phone, code, deviceName } = z
+    .object({
+      phone: z.string().min(6),
+      code: z.string().min(4),
+      deviceName: z.string().optional(),
+    })
+    .parse(req.body);
+
+  const { dialCode, nationalDigits, normalizedPhone, otpKey } = parsePhoneWithCountryCode(phone);
+  const entry = mobileOtpCodes.get(otpKey);
+  if (!entry || entry.expiresAt < Date.now() || entry.code !== code.trim()) {
+    throw new AppError("Invalid or expired mobile OTP.", 400);
+  }
+  mobileOtpCodes.delete(otpKey);
+
+  let user = await prisma.user.findFirst({
+    where: {
+      OR: [
+        { phone: normalizedPhone },
+        { phone: nationalDigits },
+        { phone: `${dialCode}${nationalDigits}` },
+      ],
+    },
+  });
+
+  if (!user) {
+    user = await prisma.user.create({
+      data: {
+        email: `${nationalDigits}@phone.rentz.local`,
+        firstName: "",
+        lastName: "",
+        phone: normalizedPhone,
+        address: "",
+        status: "Employed",
+        gender: "Other",
+        role: "renter",
+        isEmailVerified: false,
+      },
+    });
+  }
+
+  if (!user.isActive) {
+    throw new AppError("Your account is deactivated. Please contact support.", 403);
+  }
+
+  const tokens = await createDeviceSession(user, req, deviceName);
+  res.json({
+    user: serializeUser(user),
+    token: tokens.accessToken,
+    needsEmailOnboarding: !user.firstName || user.email.endsWith("@phone.rentz.local"),
+    ...tokens,
+  });
+});
+
 router.post("/send-otp", async (req, res) => {
   const { email } = z.object({ email: z.string().email() }).parse(req.body);
   const normalizedEmail = email.toLowerCase().trim();
@@ -307,7 +466,10 @@ router.post("/verify-otp", async (req, res) => {
 router.post("/forgot-password", async (req, res) => {
   const { email } = z.object({ email: z.string().email() }).parse(req.body);
   const normalizedEmail = email.toLowerCase().trim();
-  const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+  const user = await prisma.user.findUnique({
+    where: { email: normalizedEmail },
+    include: { rbacRole: true },
+  });
 
   if (user && user.isActive) {
     const code = Math.floor(100000 + Math.random() * 900000).toString();
@@ -339,7 +501,10 @@ router.post("/reset-password", async (req, res) => {
     throw new AppError("Invalid or expired reset code", 400);
   }
 
-  const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+  const user = await prisma.user.findUnique({
+    where: { email: normalizedEmail },
+    include: { rbacRole: true },
+  });
   if (!user) {
     throw new AppError("Account not found", 404);
   }

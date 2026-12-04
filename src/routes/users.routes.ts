@@ -2,7 +2,7 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth, requireRole } from "../middleware/auth";
+import { requireAuth, requireRole, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeUser } from "../utils/serializers";
 
@@ -14,7 +14,7 @@ const createUserSchema = z.object({
   firstName: z.string().min(1),
   lastName: z.string().min(1),
   phone: z.string().min(5),
-  address: z.string().min(1),
+  address: z.string().optional().default(""),
   status: z.enum(["Student", "Employed", "Self-Employed", "Other"]).default("Employed"),
   gender: z.enum(["Male", "Female", "Other"]).default("Other"),
   role: z.enum(["renter", "owner", "admin"]).default("renter"),
@@ -22,23 +22,26 @@ const createUserSchema = z.object({
 });
 
 router.get("/", requireAuth, requireRole("admin"), async (_req, res) => {
-  const users = await prisma.user.findMany({ orderBy: { createdAt: "desc" } });
+  const users = await prisma.user.findMany({
+    include: { rbacRole: true },
+    orderBy: { createdAt: "desc" },
+  });
   res.json({ users: users.map(serializeUser) });
 });
 
 router.get("/:id", requireAuth, async (req, res) => {
   const id = String(req.params.id);
-  if (req.user!.id !== id && req.user!.role !== "admin") {
+  if (req.user!.id !== id && req.user!.role !== "admin" && req.user!.role !== "employee") {
     throw new AppError("Not authorized", 403);
   }
-  const user = await prisma.user.findUnique({ where: { id } });
+  const user = await prisma.user.findUnique({ where: { id }, include: { rbacRole: true } });
   if (!user) {
     throw new AppError("User not found", 404);
   }
   res.json({ user: serializeUser(user) });
 });
 
-router.post("/", requireAuth, requireRole("admin"), async (req, res) => {
+router.post("/", requireAuth, requireAdminOrPerm("users-add", "providers-add"), async (req, res) => {
   const data = createUserSchema.parse(req.body);
   const passwordHash = await bcrypt.hash(data.password || "password123", 10);
 
@@ -86,9 +89,15 @@ router.put("/:id", requireAuth, async (req, res) => {
   }
 
   const data = createUserSchema.partial().parse(req.body);
+  const canUpdateEmail =
+    req.user!.role === "admin" || req.user!.email.endsWith("@phone.rentz.local");
   const updated = await prisma.user.update({
     where: { id },
     data: {
+      ...(canUpdateEmail && data.email !== undefined && {
+        email: data.email.toLowerCase().trim(),
+        isEmailVerified: true,
+      }),
       ...(data.firstName !== undefined && { firstName: data.firstName }),
       ...(data.lastName !== undefined && { lastName: data.lastName }),
       ...(data.phone !== undefined && { phone: data.phone }),
@@ -102,13 +111,13 @@ router.put("/:id", requireAuth, async (req, res) => {
   res.json({ user: serializeUser(updated) });
 });
 
-router.delete("/:id", requireAuth, requireRole("admin"), async (req, res) => {
+router.delete("/:id", requireAuth, requireAdminOrPerm("users-delete"), async (req, res) => {
   const id = String(req.params.id);
   await prisma.user.delete({ where: { id } });
   res.json({ success: true });
 });
 
-router.patch("/:id/toggle-active", requireAuth, requireRole("admin"), async (req, res) => {
+router.patch("/:id/toggle-active", requireAuth, requireAdminOrPerm("users-status", "providers-status"), async (req, res) => {
   const id = String(req.params.id);
   const existing = await prisma.user.findUnique({ where: { id } });
   if (!existing) {
@@ -132,23 +141,32 @@ router.patch("/:id/password", requireAuth, async (req, res) => {
   res.json({ success: true });
 });
 
-router.post("/:id/request-rekyc", requireAuth, requireRole("admin"), async (req, res) => {
+router.post("/:id/request-rekyc", requireAuth, requireAdminOrPerm("users-status"), async (req, res) => {
   const id = String(req.params.id);
   const existing = await prisma.user.findUnique({ where: { id } });
   if (!existing) {
     throw new AppError("User not found", 404);
   }
-  const currentEkyc = (existing.ekycData as Record<string, unknown> | null) || {};
-  const updated = await prisma.user.update({
-    where: { id },
-    data: {
-      ekycData: {
-        ...currentEkyc,
-        forceReverify: true,
-        reverifyRequestedAt: new Date().toISOString(),
+  const now = new Date();
+  const [, updated] = await prisma.$transaction([
+    prisma.ekycRecord.updateMany({
+      where: { userId: id, isActive: true },
+      data: { isActive: false, archivedAt: now },
+    }),
+    prisma.user.update({
+      where: { id },
+      data: {
+        ekycData: {
+          status: "NOT_STARTED",
+          digilockerVerified: false,
+          panVerified: false,
+          forceReverify: true,
+          reverifyRequestedAt: now.toISOString(),
+        },
       },
-    },
-  });
+      include: { rbacRole: true },
+    }),
+  ]);
   res.json({ user: serializeUser(updated) });
 });
 
@@ -227,7 +245,7 @@ router.post("/kyc/submit", requireAuth, async (req, res) => {
   res.json({ user: serializeUser(updated) });
 });
 
-router.patch("/:id/kyc/review", requireAuth, requireRole("admin"), async (req, res) => {
+router.patch("/:id/kyc/review", requireAuth, requireAdminOrPerm("requests-provider-action"), async (req, res) => {
   const id = String(req.params.id);
   const { status } = z.object({ status: z.enum(["APPROVED", "REJECTED"]) }).parse(req.body);
 
@@ -236,12 +254,41 @@ router.patch("/:id/kyc/review", requireAuth, requireRole("admin"), async (req, r
     throw new AppError("User not found", 404);
   }
 
+  const reviewerUser = req.user as typeof req.user & { rbacRole?: { name?: string } | null };
+  const reviewedByName =
+    `${req.user!.firstName} ${req.user!.lastName}`.trim() || req.user!.email;
+  const reviewedByRole = reviewerUser.rbacRole?.name
+    ? `${req.user!.role} (${reviewerUser.rbacRole.name})`
+    : req.user!.role;
+
+  const existingEkyc = (existing.ekycData as Record<string, unknown> | null) || {};
+  const prevOwnerHistory = Array.isArray(existingEkyc.ownerKycReviewHistory)
+    ? (existingEkyc.ownerKycReviewHistory as Record<string, unknown>[])
+    : [];
+  const nextOwnerHistory = [
+    ...prevOwnerHistory,
+    {
+      round: prevOwnerHistory.length + 1,
+      status,
+      reviewedById: req.user!.id,
+      reviewedByName,
+      reviewedByEmail: req.user!.email,
+      reviewedByRole,
+      reviewedAt: new Date().toISOString(),
+    },
+  ];
+
   const updated = await prisma.user.update({
     where: { id },
     data: {
       ownerKycStatus: status,
       role: status === "APPROVED" ? "owner" : existing.role,
+      ekycData: {
+        ...existingEkyc,
+        ownerKycReviewHistory: nextOwnerHistory,
+      } as import("../../generated/prisma/client").Prisma.InputJsonValue,
     },
+    include: { rbacRole: true },
   });
 
   res.json({ user: serializeUser(updated) });

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth, requireRole } from "../middleware/auth";
+import { requireAuth, requireAdminOrPerm } from "../middleware/auth";
 import { slugify } from "../utils/slugify";
 
 const router = Router();
@@ -20,7 +20,7 @@ router.get("/", async (_req, res) => {
   res.json({ categories });
 });
 
-router.post("/", requireAuth, requireRole("admin"), async (req, res) => {
+router.post("/", requireAuth, requireAdminOrPerm("master-categories-edit", "master-categories"), async (req, res) => {
   const data = categorySchema.parse(req.body);
   const slug = data.slug || slugify(data.name) || `cat-${Date.now()}`;
   const category = await prisma.productCategory.create({
@@ -35,7 +35,7 @@ router.post("/", requireAuth, requireRole("admin"), async (req, res) => {
   res.status(201).json({ category });
 });
 
-router.put("/:id", requireAuth, requireRole("admin"), async (req, res) => {
+router.put("/:id", requireAuth, requireAdminOrPerm("master-categories-edit", "master-categories"), async (req, res) => {
   const id = String(req.params.id);
   const data = categorySchema.partial().parse(req.body);
   const category = await prisma.productCategory.update({
@@ -45,7 +45,7 @@ router.put("/:id", requireAuth, requireRole("admin"), async (req, res) => {
   res.json({ category });
 });
 
-router.delete("/:id", requireAuth, requireRole("admin"), async (req, res) => {
+router.delete("/:id", requireAuth, requireAdminOrPerm("master-categories-edit", "master-categories"), async (req, res) => {
   const id = String(req.params.id);
   await prisma.productCategory.delete({ where: { id } });
   res.json({ success: true });
