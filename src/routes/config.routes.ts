@@ -117,27 +117,56 @@ router.put("/fees", requireAuth, requireAdminOrPerm("master-fees-edit", "master-
 
 router.get("/razorpay", requireAuth, requireAdminOrPerm("master-razorpay-edit", "master-razorpay"), async (_req, res) => {
   const row = await prisma.platformConfig.findUnique({ where: { key: "razorpay_config" } });
-  res.json({ razorpayConfig: row?.value ?? null });
+  const raw = (row?.value as Record<string, unknown> | null) || null;
+  if (!raw) {
+    res.json({ razorpayConfig: null });
+    return;
+  }
+  res.json({
+    razorpayConfig: {
+      ...raw,
+      keySecret: "",
+      webhookSecret: "",
+      hasKeySecret: Boolean(raw.keySecret),
+      hasWebhookSecret: Boolean(raw.webhookSecret),
+    },
+  });
 });
 
 router.put("/razorpay", requireAuth, requireAdminOrPerm("master-razorpay-edit", "master-razorpay"), async (req, res) => {
   const value = z
     .object({
       keyId: z.string(),
-      keySecret: z.string(),
-      webhookSecret: z.string(),
+      keySecret: z.string().optional().default(""),
+      webhookSecret: z.string().optional().default(""),
       isLiveMode: z.boolean(),
       currency: z.string(),
       autoRefundDeposit: z.boolean(),
     })
     .parse(req.body);
 
-  const row = await prisma.platformConfig.upsert({
+  const existingRow = await prisma.platformConfig.findUnique({ where: { key: "razorpay_config" } });
+  const existingVal = (existingRow?.value as Record<string, unknown> | null) || {};
+  const finalValue = {
+    ...value,
+    keySecret: value.keySecret.trim() || String(existingVal.keySecret || ""),
+    webhookSecret: value.webhookSecret.trim() || String(existingVal.webhookSecret || ""),
+  };
+
+  await prisma.platformConfig.upsert({
     where: { key: "razorpay_config" },
-    update: { value },
-    create: { key: "razorpay_config", value },
+    update: { value: finalValue },
+    create: { key: "razorpay_config", value: finalValue },
   });
-  res.json({ razorpayConfig: row.value });
+  res.json({
+    razorpayConfig: {
+      ...finalValue,
+      keySecret: "",
+      webhookSecret: "",
+      hasKeySecret: Boolean(finalValue.keySecret),
+      hasWebhookSecret: Boolean(finalValue.webhookSecret),
+    },
+  });
 });
 
 router.get("/identity-docs", async (_req, res) => {
@@ -315,7 +344,18 @@ router.put("/contact", requireAuth, requireAdminOrPerm("master-contact-reply", "
 
 router.get("/smtp", requireAuth, requireAdminOrPerm("master-smtp-edit", "master-smtp"), async (_req, res) => {
   const row = await prisma.platformConfig.findUnique({ where: { key: "smtp_config" } });
-  res.json({ smtpConfig: row?.value ?? null });
+  const raw = (row?.value as Record<string, unknown> | null) || null;
+  if (!raw) {
+    res.json({ smtpConfig: null });
+    return;
+  }
+  res.json({
+    smtpConfig: {
+      ...raw,
+      pass: "",
+      hasPassword: Boolean(raw.pass),
+    },
+  });
 });
 
 router.put("/smtp", requireAuth, requireAdminOrPerm("master-smtp-edit", "master-smtp"), async (req, res) => {
@@ -326,19 +366,34 @@ router.put("/smtp", requireAuth, requireAdminOrPerm("master-smtp-edit", "master-
       port: z.number().int().positive().default(465),
       secure: z.boolean().default(true),
       user: z.string(),
-      pass: z.string(),
+      pass: z.string().optional().default(""),
       fromName: z.string().default("RentZ Marketplace"),
       fromEmail: z.string().default("noreply@rentz.in"),
       isActive: z.boolean().default(true),
     })
     .parse(req.body);
 
-  const row = await prisma.platformConfig.upsert({
+  const existingRow = await prisma.platformConfig.findUnique({ where: { key: "smtp_config" } });
+  const existingVal = (existingRow?.value as Record<string, unknown> | null) || {};
+  const finalPass = value.pass.trim() || String(existingVal.pass || "");
+  if (!finalPass) {
+    res.status(400).json({ error: "App Password is required when configuring SMTP for the first time." });
+    return;
+  }
+  const finalValue = { ...value, pass: finalPass };
+
+  await prisma.platformConfig.upsert({
     where: { key: "smtp_config" },
-    update: { value },
-    create: { key: "smtp_config", value },
+    update: { value: finalValue },
+    create: { key: "smtp_config", value: finalValue },
   });
-  res.json({ smtpConfig: row.value });
+  res.json({
+    smtpConfig: {
+      ...finalValue,
+      pass: "",
+      hasPassword: true,
+    },
+  });
 });
 
 router.post("/smtp/test", requireAuth, requireAdminOrPerm("master-smtp-edit", "master-smtp"), async (req, res) => {
@@ -354,7 +409,13 @@ router.post("/smtp/test", requireAuth, requireAdminOrPerm("master-smtp-edit", "m
 
 router.get("/cashfree", requireAuth, requireAdminOrPerm("master-cashfree-edit", "master-cashfree"), async (_req, res) => {
   const cashfreeConfig = await getCashfreeConfigFromDb();
-  res.json({ cashfreeConfig });
+  res.json({
+    cashfreeConfig: {
+      ...cashfreeConfig,
+      clientSecret: "",
+      hasClientSecret: Boolean(cashfreeConfig.clientSecret),
+    },
+  });
 });
 
 router.put("/cashfree", requireAuth, requireAdminOrPerm("master-cashfree-edit", "master-cashfree"), async (req, res) => {
@@ -370,12 +431,24 @@ router.put("/cashfree", requireAuth, requireAdminOrPerm("master-cashfree-edit", 
     })
     .parse(req.body);
 
-  const row = await prisma.platformConfig.upsert({
+  const existing = await getCashfreeConfigFromDb();
+  const finalValue = {
+    ...value,
+    clientSecret: value.clientSecret.trim() || existing.clientSecret || "",
+  };
+
+  await prisma.platformConfig.upsert({
     where: { key: "cashfree_config" },
-    update: { value },
-    create: { key: "cashfree_config", value },
+    update: { value: finalValue },
+    create: { key: "cashfree_config", value: finalValue },
   });
-  res.json({ cashfreeConfig: row.value });
+  res.json({
+    cashfreeConfig: {
+      ...finalValue,
+      clientSecret: "",
+      hasClientSecret: Boolean(finalValue.clientSecret),
+    },
+  });
 });
 
 router.get("/verification-criteria", requireAuth, requireRole("admin"), async (_req, res) => {
