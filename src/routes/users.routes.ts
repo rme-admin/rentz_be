@@ -254,12 +254,41 @@ router.patch("/:id/kyc/review", requireAuth, requireAdminOrPerm("requests-provid
     throw new AppError("User not found", 404);
   }
 
+  const reviewerUser = req.user as typeof req.user & { rbacRole?: { name?: string } | null };
+  const reviewedByName =
+    `${req.user!.firstName} ${req.user!.lastName}`.trim() || req.user!.email;
+  const reviewedByRole = reviewerUser.rbacRole?.name
+    ? `${req.user!.role} (${reviewerUser.rbacRole.name})`
+    : req.user!.role;
+
+  const existingEkyc = (existing.ekycData as Record<string, unknown> | null) || {};
+  const prevOwnerHistory = Array.isArray(existingEkyc.ownerKycReviewHistory)
+    ? (existingEkyc.ownerKycReviewHistory as Record<string, unknown>[])
+    : [];
+  const nextOwnerHistory = [
+    ...prevOwnerHistory,
+    {
+      round: prevOwnerHistory.length + 1,
+      status,
+      reviewedById: req.user!.id,
+      reviewedByName,
+      reviewedByEmail: req.user!.email,
+      reviewedByRole,
+      reviewedAt: new Date().toISOString(),
+    },
+  ];
+
   const updated = await prisma.user.update({
     where: { id },
     data: {
       ownerKycStatus: status,
       role: status === "APPROVED" ? "owner" : existing.role,
+      ekycData: {
+        ...existingEkyc,
+        ownerKycReviewHistory: nextOwnerHistory,
+      } as import("../../generated/prisma/client").Prisma.InputJsonValue,
     },
+    include: { rbacRole: true },
   });
 
   res.json({ user: serializeUser(updated) });

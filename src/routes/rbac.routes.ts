@@ -204,29 +204,61 @@ router.post("/employees", requireAuth, requireRole("admin"), async (req, res) =>
 });
 
 router.put("/employees/:id", requireAuth, requireRole("admin"), async (req, res) => {
+  const id = String(req.params.id);
   const data = z
     .object({
       rbacRoleId: z.string().nullable().optional(),
       isActive: z.boolean().optional(),
-      firstName: z.string().optional(),
+      firstName: z.string().min(1).optional(),
       lastName: z.string().optional(),
-      phone: z.string().optional(),
+      email: z.string().email().optional(),
+      phone: z.string().min(4).optional(),
+      password: z.string().min(4).optional().or(z.literal("")),
     })
     .parse(req.body);
 
+  let normalizedEmail: string | undefined;
+  if (data.email !== undefined) {
+    normalizedEmail = data.email.toLowerCase().trim();
+    const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+    if (existing && existing.id !== id) {
+      throw new AppError("A user with this email already exists.", 409);
+    }
+  }
+
+  const passwordHash =
+    data.password && data.password.trim().length >= 4
+      ? await bcrypt.hash(data.password.trim(), 10)
+      : undefined;
+
   const updated = await prisma.user.update({
-    where: { id: String(req.params.id) },
+    where: { id },
     data: {
       ...(data.rbacRoleId !== undefined && { rbacRoleId: data.rbacRoleId }),
       ...(data.isActive !== undefined && { isActive: data.isActive }),
-      ...(data.firstName !== undefined && { firstName: data.firstName }),
-      ...(data.lastName !== undefined && { lastName: data.lastName }),
-      ...(data.phone !== undefined && { phone: data.phone }),
+      ...(data.firstName !== undefined && { firstName: data.firstName.trim() }),
+      ...(data.lastName !== undefined && { lastName: data.lastName.trim() }),
+      ...(normalizedEmail !== undefined && { email: normalizedEmail }),
+      ...(data.phone !== undefined && { phone: data.phone.trim() }),
+      ...(passwordHash !== undefined && { passwordHash }),
     },
     include: { rbacRole: true },
   });
 
   res.json({ employee: serializeUser(updated) });
+});
+
+router.delete("/employees/:id", requireAuth, requireRole("admin"), async (req, res) => {
+  const id = String(req.params.id);
+  if (id === req.user!.id) {
+    throw new AppError("You cannot delete your own account.", 400);
+  }
+  const target = await prisma.user.findUnique({ where: { id } });
+  if (!target || (target.role !== "employee" && target.role !== "admin")) {
+    throw new AppError("Employee user not found", 404);
+  }
+  await prisma.user.delete({ where: { id } });
+  res.json({ success: true });
 });
 
 export default router;

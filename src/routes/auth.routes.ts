@@ -307,49 +307,88 @@ router.delete("/sessions/:sessionId", requireAuth, async (req, res) => {
   res.json({ success: true });
 });
 
-router.post("/send-mobile-otp", async (req, res) => {
-  const { phone } = z.object({ phone: z.string().min(8) }).parse(req.body);
-  const digits = phone.replace(/\D/g, "").slice(-10);
-  if (digits.length < 10) {
-    throw new AppError("Please enter a valid 10-digit mobile number.", 400);
+function parsePhoneWithCountryCode(rawPhone: string) {
+  const trimmed = rawPhone.trim();
+  const match = trimmed.match(/^(\+\d{1,4})\s*(.+)$/);
+  const dialCode = match ? match[1] : "+91";
+  const nationalPart = match ? match[2] : trimmed;
+  const nationalDigits = nationalPart.replace(/\D/g, "");
+  if (nationalDigits.length < 6 || nationalDigits.length > 15) {
+    throw new AppError("Please enter a valid mobile number.", 400);
   }
-  const normalizedPhone = `+91 ${digits}`;
+  return {
+    dialCode,
+    nationalDigits,
+    normalizedPhone: `${dialCode} ${nationalDigits}`,
+    otpKey: `${dialCode.replace(/\D/g, "")}:${nationalDigits}`,
+  };
+}
+
+router.post("/send-mobile-otp", async (req, res) => {
+  const { phone } = z.object({ phone: z.string().min(6) }).parse(req.body);
+  const { dialCode, nationalDigits, normalizedPhone, otpKey } = parsePhoneWithCountryCode(phone);
   const code = Math.floor(100000 + Math.random() * 900000).toString();
-  mobileOtpCodes.set(digits, {
+  mobileOtpCodes.set(otpKey, {
     code,
     expiresAt: Date.now() + 10 * 60 * 1000,
   });
   console.log(`[RentZ Mobile OTP] ${normalizedPhone}: ${code}`);
-  res.json({ ok: true, message: `OTP sent to ${normalizedPhone}.` });
+
+  const existingUser = await prisma.user.findFirst({
+    where: {
+      OR: [
+        { phone: normalizedPhone },
+        { phone: nationalDigits },
+        { phone: `${dialCode}${nationalDigits}` },
+      ],
+    },
+  });
+
+  let sentToEmail = false;
+  if (existingUser && existingUser.email && !existingUser.email.endsWith("@phone.rentz.local")) {
+    await sendVerificationOtpEmail(existingUser.email, code).catch(() => {});
+    sentToEmail = true;
+  }
+
+  res.json({
+    ok: true,
+    sentToEmail,
+    message: sentToEmail
+      ? `OTP sent to ${normalizedPhone} and your registered email (${existingUser!.email}).`
+      : `OTP sent to ${normalizedPhone}.`,
+  });
 });
 
 router.post("/login-mobile", async (req, res) => {
   const { phone, code, deviceName } = z
     .object({
-      phone: z.string().min(8),
+      phone: z.string().min(6),
       code: z.string().min(4),
       deviceName: z.string().optional(),
     })
     .parse(req.body);
 
-  const digits = phone.replace(/\D/g, "").slice(-10);
-  const entry = mobileOtpCodes.get(digits);
+  const { dialCode, nationalDigits, normalizedPhone, otpKey } = parsePhoneWithCountryCode(phone);
+  const entry = mobileOtpCodes.get(otpKey);
   if (!entry || entry.expiresAt < Date.now() || entry.code !== code.trim()) {
     throw new AppError("Invalid or expired mobile OTP.", 400);
   }
-  mobileOtpCodes.delete(digits);
+  mobileOtpCodes.delete(otpKey);
 
-  const normalizedPhone = `+91 ${digits}`;
   let user = await prisma.user.findFirst({
     where: {
-      OR: [{ phone: normalizedPhone }, { phone: digits }, { phone: `+91${digits}` }],
+      OR: [
+        { phone: normalizedPhone },
+        { phone: nationalDigits },
+        { phone: `${dialCode}${nationalDigits}` },
+      ],
     },
   });
 
   if (!user) {
     user = await prisma.user.create({
       data: {
-        email: `${digits}@phone.rentz.local`,
+        email: `${nationalDigits}@phone.rentz.local`,
         firstName: "",
         lastName: "",
         phone: normalizedPhone,
