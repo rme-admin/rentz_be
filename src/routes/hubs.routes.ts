@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { Prisma } from "../../generated/prisma/client";
 import { prisma } from "../config/prisma";
 import { requireAuth, requireAdminOrPerm } from "../middleware/auth";
 
@@ -14,6 +15,10 @@ const hubSchema = z.object({
   lat: z.number().nullable().optional(),
   lng: z.number().nullable().optional(),
   radiusKm: z.number().min(0.5).optional().default(10),
+  servicePolygon: z
+    .array(z.object({ lat: z.number(), lng: z.number() }))
+    .nullable()
+    .optional(),
   isActive: z.boolean().optional().default(true),
 });
 
@@ -23,11 +28,17 @@ router.get("/", async (_req, res) => {
 });
 
 router.post("/", requireAuth, requireAdminOrPerm("master-hubs-edit"), async (req, res) => {
-  const data = hubSchema.parse(req.body);
+  const { servicePolygon, ...rest } = hubSchema.parse(req.body);
   const hub = await prisma.pickupHub.create({
     data: {
       id: `hub-${Date.now()}`,
-      ...data,
+      ...rest,
+      ...(servicePolygon !== undefined && {
+        servicePolygon:
+          servicePolygon === null
+            ? Prisma.JsonNull
+            : (servicePolygon as unknown as Prisma.InputJsonValue),
+      }),
     },
   });
   res.status(201).json({ hub });
@@ -35,10 +46,18 @@ router.post("/", requireAuth, requireAdminOrPerm("master-hubs-edit"), async (req
 
 router.put("/:id", requireAuth, requireAdminOrPerm("master-hubs-edit"), async (req, res) => {
   const id = String(req.params.id);
-  const data = hubSchema.partial().parse(req.body);
+  const { servicePolygon, ...rest } = hubSchema.partial().parse(req.body);
   const hub = await prisma.pickupHub.update({
     where: { id },
-    data,
+    data: {
+      ...rest,
+      ...(servicePolygon !== undefined && {
+        servicePolygon:
+          servicePolygon === null
+            ? Prisma.JsonNull
+            : (servicePolygon as unknown as Prisma.InputJsonValue),
+      }),
+    },
   });
   res.json({ hub });
 });

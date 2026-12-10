@@ -58,8 +58,14 @@ model User {
   termsAccepted   Boolean         @default(false)
   termsAcceptedAt DateTime?
   ownerKycStatus  KycStatus       @default(NOT_APPLIED)
+  lenderType      String          @default("external")
   kycDocuments    Json            @default("[]")
   ekycData        Json?
+  serviceLocation String?
+  serviceLat      Float?
+  serviceLng      Float?
+  serviceRadiusKm Float?          @default(10)
+  linkedHubId     String?
   rating          Float           @default(4.8)
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
@@ -97,10 +103,11 @@ model PickupHub {
   timings   String
   phone     String?
   city      String?
-  lat       Float?
-  lng       Float?
-  radiusKm  Float           @default(10)
-  isActive  Boolean         @default(true)
+  lat            Float?
+  lng            Float?
+  radiusKm       Float           @default(10)
+  servicePolygon Json?
+  isActive       Boolean         @default(true)
   createdAt DateTime        @default(now())
   updatedAt DateTime        @updatedAt
 
@@ -307,6 +314,8 @@ model EkycRecord {
   panDocUrl             String?   @db.Text
   panVerified           Boolean   @default(false)
   photoUrl              String?   @db.LongText
+  videoCallLink         String?   @db.Text
+  customSubmissions     Json?
   manualReview          Json?
   needInfoType          String?
   needInfoPrompt        String?   @db.Text

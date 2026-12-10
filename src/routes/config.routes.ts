@@ -64,6 +64,137 @@ const DEFAULT_FAQS = [
   },
 ];
 
+const DEFAULT_EKYC_SETUP_CUSTOMER = {
+  documents: [
+    {
+      id: "doc-aadhaar",
+      name: "Aadhaar Card",
+      description: "Government-issued 12-digit Aadhaar identity card.",
+      isRequired: true,
+      allowPdfOrImage: true,
+      fields: [
+        {
+          id: "aadhaarNumber",
+          label: "12-Digit Aadhaar Number",
+          type: "text",
+          required: true,
+          placeholder: "123456789012",
+          minLength: 12,
+          maxLength: 12,
+          charPattern: "999999999999",
+        },
+        {
+          id: "dob",
+          label: "Date of Birth",
+          type: "date",
+          required: true,
+          placeholder: "YYYY-MM-DD",
+        },
+      ],
+    },
+    {
+      id: "doc-pan",
+      name: "PAN Card",
+      description: "Permanent Account Number card (if available).",
+      isRequired: false,
+      allowPdfOrImage: true,
+      fields: [
+        {
+          id: "panNumber",
+          label: "PAN Number",
+          type: "text",
+          required: false,
+          placeholder: "ABCDE1234F",
+          minLength: 10,
+          maxLength: 10,
+          charPattern: "AAAAA9999A",
+        },
+      ],
+    },
+  ],
+};
+
+const DEFAULT_EKYC_SETUP_LENDER = {
+  documents: [
+    {
+      id: "lender-aadhaar",
+      name: "Aadhaar Card",
+      description: "Authorized signatory 12-digit Aadhaar card.",
+      isRequired: true,
+      allowPdfOrImage: true,
+      fields: [
+        {
+          id: "aadhaarNumber",
+          label: "12-Digit Aadhaar Number",
+          type: "text",
+          required: true,
+          placeholder: "123456789012",
+          minLength: 12,
+          maxLength: 12,
+          charPattern: "999999999999",
+        },
+      ],
+    },
+    {
+      id: "lender-pan",
+      name: "PAN Card",
+      description: "Individual or Business PAN card.",
+      isRequired: true,
+      allowPdfOrImage: true,
+      fields: [
+        {
+          id: "panNumber",
+          label: "PAN Number",
+          type: "text",
+          required: true,
+          placeholder: "ABCDE1234F",
+          minLength: 10,
+          maxLength: 10,
+          charPattern: "AAAAA9999A",
+        },
+      ],
+    },
+  ],
+};
+
+const DEFAULT_CUSTOMER_VERIFICATION_RULES = {
+  enabled: true,
+  requireForAll: false,
+  minItemValue: 5000,
+  minDailyRate: 0,
+  requireForLowRatingBelow: 4.0,
+  requireForOverdueOrRejectedHistory: true,
+  requireForUnverifiedEkyc: true,
+};
+
+const DEFAULT_LEGAL_AGREEMENT_CONFIG = {
+  title: "RentZ Equipment Rental & Security Deposit Agreement",
+  templateBody:
+    "This Rental Agreement is entered into between {{renterName}} (Renter) and {{lenderName}} (Lender/Hub) via RentZ for the equipment {{itemTitle}} from {{startDate}} to {{endDate}}. Total Rental Fee: INR {{totalRent}}. Refundable Security Deposit: INR {{safetyDeposit}}.",
+  termsBullets: [
+    "The Renter agrees to return the equipment in the same condition as received, subject to normal wear and tear.",
+    "Late returns accrue daily interest as configured on the listing.",
+    "Any verified damage or missing accessories may be deducted from the refundable security deposit.",
+    "The equipment may not be sub-leased, transferred, or used for unlawful activities.",
+  ],
+  fields: [
+    {
+      id: "fld-full-name",
+      label: "Full Legal Name",
+      key: "renterFullName",
+      type: "text",
+      required: true,
+    },
+    {
+      id: "fld-ack-condition",
+      label: "I agree to inspect and return the equipment in good condition",
+      key: "ackCondition",
+      type: "checkbox",
+      required: true,
+    },
+  ],
+};
+
 router.get("/bootstrap", async (_req, res) => {
   const [hubs, categories, configs, identityDocs, websitePages] = await Promise.all([
     prisma.pickupHub.findMany({ orderBy: { name: "asc" } }),
@@ -86,6 +217,12 @@ router.get("/bootstrap", async (_req, res) => {
     ekycExpiryDays: cashfreeCfg.ekycExpiryDays,
     extensionDeadlineHours: cashfreeCfg.extensionDeadlineHours,
     verificationCriteria: cfgMap.get("verification_criteria") ?? DEFAULT_VERIFICATION_CRITERIA,
+    ekycSetupCustomer: cfgMap.get("ekyc_setup_customer") ?? DEFAULT_EKYC_SETUP_CUSTOMER,
+    ekycSetupLender: cfgMap.get("ekyc_setup_lender") ?? DEFAULT_EKYC_SETUP_LENDER,
+    customerVerificationRules:
+      cfgMap.get("customer_verification_rules") ?? DEFAULT_CUSTOMER_VERIFICATION_RULES,
+    legalAgreementConfig:
+      cfgMap.get("legal_agreement_config") ?? DEFAULT_LEGAL_AGREEMENT_CONFIG,
     faqs: cfgMap.get("help_faqs") ?? DEFAULT_FAQS,
     identityDocs,
     websitePages,
@@ -480,5 +617,127 @@ router.put("/verification-criteria", requireAuth, requireAdminOrPerm("master-cas
   });
   res.json({ criteria: row.value });
 });
+
+const ekycFieldSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  type: z.enum(["text", "date"]),
+  required: z.boolean().default(true),
+  placeholder: z.string().optional().default(""),
+  minLength: z.number().int().nonnegative().optional(),
+  maxLength: z.number().int().positive().optional(),
+  charPattern: z.string().optional().default(""),
+});
+
+const ekycSetupSchema = z.object({
+  documents: z.array(
+    z.object({
+      id: z.string().min(1),
+      name: z.string().min(1),
+      description: z.string().optional().default(""),
+      isRequired: z.boolean().default(true),
+      allowPdfOrImage: z.boolean().default(true),
+      fields: z.array(ekycFieldSchema).default([]),
+    })
+  ),
+});
+
+router.get("/ekyc-setup/:target", async (req, res) => {
+  const target = req.params.target === "lender" ? "lender" : "customer";
+  const key = target === "lender" ? "ekyc_setup_lender" : "ekyc_setup_customer";
+  const row = await prisma.platformConfig.findUnique({ where: { key } });
+  const fallback = target === "lender" ? DEFAULT_EKYC_SETUP_LENDER : DEFAULT_EKYC_SETUP_CUSTOMER;
+  res.json({ target, setup: row?.value ?? fallback });
+});
+
+router.put(
+  "/ekyc-setup/:target",
+  requireAuth,
+  requireAdminOrPerm("users-ekyc-setup", "lenders-ekyc-setup", "master-docs", "master-cashfree"),
+  async (req, res) => {
+    const target = req.params.target === "lender" ? "lender" : "customer";
+    const key = target === "lender" ? "ekyc_setup_lender" : "ekyc_setup_customer";
+    const setup = ekycSetupSchema.parse(req.body);
+    const row = await prisma.platformConfig.upsert({
+      where: { key },
+      update: { value: setup },
+      create: { key, value: setup },
+    });
+    res.json({ target, setup: row.value });
+  }
+);
+
+router.get("/customer-verification-rules", async (_req, res) => {
+  const row = await prisma.platformConfig.findUnique({
+    where: { key: "customer_verification_rules" },
+  });
+  res.json({ rules: row?.value ?? DEFAULT_CUSTOMER_VERIFICATION_RULES });
+});
+
+router.put(
+  "/customer-verification-rules",
+  requireAuth,
+  requireAdminOrPerm("orders-verifications", "orders-view", "master-cashfree"),
+  async (req, res) => {
+    const rules = z
+      .object({
+        enabled: z.boolean().default(true),
+        requireForAll: z.boolean().default(false),
+        minItemValue: z.number().nonnegative().default(5000),
+        minDailyRate: z.number().nonnegative().default(0),
+        requireForLowRatingBelow: z.number().min(0).max(5).default(4.0),
+        requireForOverdueOrRejectedHistory: z.boolean().default(true),
+        requireForUnverifiedEkyc: z.boolean().default(true),
+      })
+      .parse(req.body);
+
+    const row = await prisma.platformConfig.upsert({
+      where: { key: "customer_verification_rules" },
+      update: { value: rules },
+      create: { key: "customer_verification_rules", value: rules },
+    });
+    res.json({ rules: row.value });
+  }
+);
+
+router.get("/legal-agreement", async (_req, res) => {
+  const row = await prisma.platformConfig.findUnique({
+    where: { key: "legal_agreement_config" },
+  });
+  res.json({ legalAgreementConfig: row?.value ?? DEFAULT_LEGAL_AGREEMENT_CONFIG });
+});
+
+router.put(
+  "/legal-agreement",
+  requireAuth,
+  requireAdminOrPerm("master-agreement", "master-pages", "master-docs"),
+  async (req, res) => {
+    const cfg = z
+      .object({
+        title: z.string().min(2),
+        templateBody: z.string().min(5),
+        termsBullets: z.array(z.string()).default([]),
+        fields: z
+          .array(
+            z.object({
+              id: z.string().min(1),
+              label: z.string().min(1),
+              key: z.string().min(1),
+              type: z.enum(["text", "checkbox", "signature"]).default("text"),
+              required: z.boolean().default(true),
+            })
+          )
+          .default([]),
+      })
+      .parse(req.body);
+
+    const row = await prisma.platformConfig.upsert({
+      where: { key: "legal_agreement_config" },
+      update: { value: cfg },
+      create: { key: "legal_agreement_config", value: cfg },
+    });
+    res.json({ legalAgreementConfig: row.value });
+  }
+);
 
 export default router;

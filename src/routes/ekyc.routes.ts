@@ -20,20 +20,25 @@ router.post("/manual/submit", requireAuth, async (req, res) => {
   const data = z
     .object({
       verifiedName: z.string().min(2),
-      dob: z.string().min(4),
-      aadhaarNumber: z.string().regex(/^\d{12}$/, "Enter valid 12-digit Aadhaar number"),
-      aadhaarDocUrl: z.string().min(1, "Aadhaar PDF/image is required"),
+      dob: z.string().optional().default(""),
+      aadhaarNumber: z
+        .string()
+        .regex(/^\d{12}$/, "Enter valid 12-digit Aadhaar number")
+        .optional()
+        .or(z.literal("")),
+      aadhaarDocUrl: z.string().optional().default(""),
       panNumber: z
         .string()
         .regex(/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/, "Invalid PAN format")
         .optional()
         .or(z.literal("")),
       panDocUrl: z.string().optional().default(""),
+      customSubmissions: z.record(z.string(), z.unknown()).optional(),
     })
     .parse(req.body);
 
-  const age = calculateAgeFromDob(data.dob);
-  if (age < 14) {
+  const age = data.dob ? calculateAgeFromDob(data.dob) : 0;
+  if (data.dob && age < 14) {
     throw new AppError("You must be at least 14 years old to complete eKYC.", 400);
   }
   const existing = (req.user!.ekycData as Record<string, unknown> | null) || {};
@@ -45,14 +50,15 @@ router.post("/manual/submit", requireAuth, async (req, res) => {
     verificationMode: "manual",
     digilockerVerified: false,
     verifiedName: data.verifiedName.trim(),
-    dob: data.dob,
-    age,
-    aadhaarNumber: data.aadhaarNumber.trim(),
-    aadhaarLast4: data.aadhaarNumber.slice(-4),
-    aadhaarDocUrl: data.aadhaarDocUrl,
-    documentUrl: data.aadhaarDocUrl,
+    dob: data.dob || undefined,
+    age: age || undefined,
+    aadhaarNumber: data.aadhaarNumber ? data.aadhaarNumber.trim() : undefined,
+    aadhaarLast4: data.aadhaarNumber ? data.aadhaarNumber.slice(-4) : undefined,
+    aadhaarDocUrl: data.aadhaarDocUrl || undefined,
+    documentUrl: data.aadhaarDocUrl || undefined,
     panNumber: cleanPan || undefined,
     panDocUrl: data.panDocUrl || undefined,
+    customSubmissions: data.customSubmissions ?? existing.customSubmissions,
     panVerified: false,
     bankVerified: Boolean(existing.bankVerified),
     submittedAt: new Date().toISOString(),
@@ -73,18 +79,23 @@ router.post("/manual/submit", requireAuth, async (req, res) => {
         status: "PENDING_MANUAL_REVIEW",
         verificationMode: "manual",
         verifiedName: data.verifiedName.trim(),
-        dob: data.dob,
-        age,
-        aadhaarNumber: data.aadhaarNumber.trim(),
-        aadhaarLast4: data.aadhaarNumber.slice(-4),
-        aadhaarDocUrl: data.aadhaarDocUrl,
+        dob: data.dob || null,
+        age: age || null,
+        aadhaarNumber: data.aadhaarNumber ? data.aadhaarNumber.trim() : null,
+        aadhaarLast4: data.aadhaarNumber ? data.aadhaarNumber.slice(-4) : null,
+        aadhaarDocUrl: data.aadhaarDocUrl || null,
         panNumber: cleanPan || null,
         panDocUrl: data.panDocUrl || null,
+        customSubmissions: data.customSubmissions
+          ? (data.customSubmissions as import("../../generated/prisma/client").Prisma.InputJsonValue)
+          : undefined,
       },
     }),
     prisma.user.update({
       where: { id: req.user!.id },
-      data: { ekycData },
+      data: {
+        ekycData: ekycData as import("../../generated/prisma/client").Prisma.InputJsonValue,
+      },
       include: { rbacRole: true },
     }),
   ]);
@@ -120,7 +131,9 @@ router.post("/manual/resubmit-info", requireAuth, async (req, res) => {
     }),
     prisma.user.update({
       where: { id: req.user!.id },
-      data: { ekycData },
+      data: {
+        ekycData: ekycData as import("../../generated/prisma/client").Prisma.InputJsonValue,
+      },
       include: { rbacRole: true },
     }),
   ]);
@@ -142,6 +155,7 @@ router.patch("/manual/:userId/review", requireAuth, requireAdminOrPerm("users-ek
       panDocVerified: z.boolean().default(false),
       panSnapshotUrl: z.string().optional().default(""),
       notes: z.string().optional().default(""),
+      videoCallLink: z.string().optional().default(""),
       needInfoType: z.enum(["file", "text"]).optional().default("text"),
       needInfoPrompt: z.string().optional().default(""),
       rejectionReason: z.string().optional().default(""),
@@ -209,6 +223,7 @@ router.patch("/manual/:userId/review", requireAuth, requireAdminOrPerm("users-ek
     panDocVerified: data.panDocVerified,
     panSnapshotUrl: data.panSnapshotUrl,
     notes: data.notes,
+    videoCallLink: data.videoCallLink || undefined,
     criteriaResults: data.criteriaResults,
     reviewedBy: req.user!.email,
     reviewedById: req.user!.id,
@@ -358,7 +373,9 @@ router.post("/digilocker/complete", requireAuth, async (req, res) => {
     }),
     prisma.user.update({
       where: { id: req.user!.id },
-      data: { ekycData },
+      data: {
+        ekycData: ekycData as import("../../generated/prisma/client").Prisma.InputJsonValue,
+      },
       include: { rbacRole: true },
     }),
   ]);
@@ -411,7 +428,9 @@ router.post("/pan/verify", requireAuth, async (req, res) => {
     }),
     prisma.user.update({
       where: { id: req.user!.id },
-      data: { ekycData },
+      data: {
+        ekycData: ekycData as import("../../generated/prisma/client").Prisma.InputJsonValue,
+      },
       include: { rbacRole: true },
     }),
   ]);

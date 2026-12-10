@@ -130,6 +130,18 @@ router.get("/:idOrSlug", async (req, res) => {
 
 router.post("/", requireAuth, async (req, res) => {
   const data = itemInputSchema.parse(req.body);
+  const currentOwner = await prisma.user.findUnique({ where: { id: req.user!.id } });
+  const isOfficialHubLender = currentOwner?.lenderType === "official_hub";
+  if (
+    req.user!.role !== "admin" &&
+    !isOfficialHubLender &&
+    currentOwner?.ownerKycStatus !== "APPROVED"
+  ) {
+    throw new AppError(
+      "Your lender account is pending verification. Complete eKYC approval before listing products.",
+      403
+    );
+  }
 
   const baseSlug = slugify(data.slug || data.title) || `item-${Date.now()}`;
   const slugExists = await prisma.item.findUnique({ where: { slug: baseSlug } });
@@ -161,7 +173,7 @@ router.post("/", requireAuth, async (req, res) => {
       condition: data.condition,
       fulfillment: data.fulfillment,
       hasHomeDelivery: data.hasHomeDelivery ?? data.fulfillment !== "pickup",
-      isOfficialFleet: req.user!.role === "admin" ? data.isOfficialFleet : false,
+      isOfficialFleet: req.user!.role === "admin" ? data.isOfficialFleet : isOfficialHubLender,
       status: itemStatus,
       deliveryFeeRange: data.deliveryFeeRange,
       specifications: data.specifications,
@@ -195,6 +207,21 @@ router.put("/:id", requireAuth, async (req, res) => {
   }
 
   const data = itemInputSchema.partial().parse(req.body);
+  if (
+    req.user!.role !== "admin" &&
+    (data.status === "active" || data.status === "pending_approval")
+  ) {
+    const currentOwner = await prisma.user.findUnique({ where: { id: existing.ownerId } });
+    if (
+      currentOwner?.lenderType !== "official_hub" &&
+      currentOwner?.ownerKycStatus !== "APPROVED"
+    ) {
+      throw new AppError(
+        "Your lender account is pending verification. Products cannot be activated until eKYC is approved.",
+        403
+      );
+    }
+  }
   const hubIds =
     data.pickupHubIds ??
     (data.pickupHubs ? data.pickupHubs.map((h) => h.id) : undefined);
