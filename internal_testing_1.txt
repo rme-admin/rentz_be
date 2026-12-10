@@ -1,0 +1,27 @@
+Here are the changes need to be done.
+
+1. The listing should show only in the basis of location selected (mainly if the location comes under the hub radiius as set while adding the hub)
+2. For the lender also we need the manual verification steps; will be same but in the admin panel we need option to set the documents requested; say we ask for aadhaar, pan, any other document, all these will be set by admin and to the user the id name, field to enter the id number, field to upload the pdf of document will be there. and then he submits it.
+3. In the admin panel for the ekyc verification menu, lender registration menu we need the count (on how many review are pending) the same way how it is there for the List menus.
+4. Keep an Orders shortcut in the header also in admin panel so that we can easily access that.
+5. In the user page we will have automatic location fetching (google map api based)
+6. In contact us page, map issue; not showing the location of business, instead some bangalore location is showing.
+7. Admin navigations are just showing under dashboard only, like https://www.rentz.live/admin/dashboard?tab=providers-list ; what i want is for each menu we need different url directory, like admin/dashboard, admin/products/list, admin/orders/list etc
+8. User portal- on cllicking the categories in the footer, nothing is happening;
+9. While sharing the items through any platform, the thumbnail image should of the product; right now the rentz logo is coming, that should bereplced by the image of item we are sharing.
+10. In the admin panel as well as in the portal throughout, when we navigate between the page, t he refreshed data is not loading it seems, check that and correct it so that the latest data will be visible to admin as well as to each users or roles.
+11. Signout taking place after ekyc request; check this issue.
+12. Need to update how the lender items as related to the hub; Lender will set their service location and serviceable radius, and if that falls under the users location then only it will be shown to the user. and we link the lender to certain hub, just so that the hub manager will be responsible for communicating and looking after those requests in major situations; 
+13. In admin panel,page to set the agreementcontent is missing, and the fields such as what is the fields that are needed in the agreement, what is the terms etc. then i will just paste the agreement copy from our legal advisor and that will be used for signing suring the rental.
+14. email has to go to the user when request is approved from lender.
+15. remove quick demo selfie option or any other dummy entry related fields from user and admin flow; 
+16. let there be criteria setting for what product and which kind of users need approval before sending the request to the lender, not all the items need the manual verification, only high balue items, user who had bad rental history needs the manual verification; and in manual verication if the video call verification is there, then option to include the video call link should be there; and once that is added then only the instruction for the video call verification for the employee or the admin should come; if any instrction is ther emultiple times remove it.
+17. Right now images are loading with the backend url, that shouldn't be the case when viewing the documents and files in the admin paenel, better the documents open from the right side in a frame, so that they can side by side verify it.
+18. when retunring charges deduction and all need to be checked
+19. The eKYC verification page only for the eKYC, shouldn't include order related verification, order related verification will be carried out under Orders:
+20. So when registering the lenders, we have 2 kind of lenders, one is the Official hub of Rentz, and another the normal users who requested forthe lender role; so both of them share the same lender protal for the operations, but if it is hub the rentz official will be there and the items will come under the officila listing; if it is external lender, then the badge wont be there,but after verification we can give rentz verified badge in future.
+21. without verification the lender account will be pending verification, and he can login to the account but can't list the products and products that are already listed will be moved to inactive status and once verification is done then only he can enable those items.
+
+
+latest
+22. The 

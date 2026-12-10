@@ -147,13 +147,125 @@ router.post("/emp-login", async (req, res) => {
 });
 
 router.post("/google", async (req, res) => {
-  const user = await prisma.user.findUnique({
-    where: { email: "arjun.sharma@example.com" },
-  });
-  if (!user) {
-    throw new AppError("Demo Google user not found. Run seed script.", 404);
+  const { code, idToken, accessToken, deviceName } = z
+    .object({
+      code: z.string().optional(),
+      idToken: z.string().optional(),
+      accessToken: z.string().optional(),
+      deviceName: z.string().optional(),
+    })
+    .parse(req.body || {});
+
+  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+    throw new AppError("Google Sign-In is not configured on the server.", 500);
   }
-  const tokens = await createDeviceSession(user, req);
+
+  let resolvedAccessToken = accessToken || "";
+  let resolvedIdToken = idToken || "";
+
+  if (code) {
+    const tokenResp = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: env.GOOGLE_CLIENT_ID,
+        client_secret: env.GOOGLE_CLIENT_SECRET,
+        redirect_uri: "postmessage",
+        grant_type: "authorization_code",
+      }),
+    });
+    const tokenData = (await tokenResp.json().catch(() => ({}))) as {
+      access_token?: string;
+      id_token?: string;
+      error_description?: string;
+    };
+    if (!tokenResp.ok || (!tokenData.access_token && !tokenData.id_token)) {
+      throw new AppError(
+        tokenData.error_description || "Failed to exchange Google authorization code.",
+        401
+      );
+    }
+    resolvedAccessToken = tokenData.access_token || "";
+    resolvedIdToken = tokenData.id_token || "";
+  }
+
+  let googleEmail = "";
+  let firstName = "";
+  let lastName = "";
+
+  if (resolvedAccessToken) {
+    const userInfoResp = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+      headers: { Authorization: `Bearer ${resolvedAccessToken}` },
+    });
+    const info = (await userInfoResp.json().catch(() => ({}))) as {
+      email?: string;
+      email_verified?: boolean;
+      given_name?: string;
+      family_name?: string;
+      name?: string;
+    };
+    if (!userInfoResp.ok || !info.email) {
+      throw new AppError("Could not fetch Google user profile.", 401);
+    }
+    googleEmail = info.email.toLowerCase().trim();
+    firstName = info.given_name || info.name?.split(" ")[0] || "RentZ";
+    lastName = info.family_name || info.name?.split(" ").slice(1).join(" ") || "";
+  } else if (resolvedIdToken) {
+    const infoResp = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(resolvedIdToken)}`
+    );
+    const info = (await infoResp.json().catch(() => ({}))) as {
+      aud?: string;
+      email?: string;
+      given_name?: string;
+      family_name?: string;
+      name?: string;
+    };
+    if (!infoResp.ok || info.aud !== env.GOOGLE_CLIENT_ID || !info.email) {
+      throw new AppError("Invalid Google ID token.", 401);
+    }
+    googleEmail = info.email.toLowerCase().trim();
+    firstName = info.given_name || info.name?.split(" ")[0] || "RentZ";
+    lastName = info.family_name || info.name?.split(" ").slice(1).join(" ") || "";
+  } else {
+    throw new AppError("Google authorization code or token is required.", 400);
+  }
+
+  let user = await prisma.user.findUnique({
+    where: { email: googleEmail },
+    include: { rbacRole: true },
+  });
+
+  if (!user) {
+    user = await prisma.user.create({
+      data: {
+        id: `user-${Date.now()}`,
+        email: googleEmail,
+        firstName: firstName.trim() || "RentZ",
+        lastName: lastName.trim(),
+        phone: "",
+        address: "",
+        status: "Employed",
+        gender: "Other",
+        role: "renter",
+        isEmailVerified: true,
+        isActive: true,
+        termsAccepted: true,
+        termsAcceptedAt: new Date(),
+        ownerKycStatus: "NOT_APPLIED",
+        kycDocuments: [],
+      },
+      include: { rbacRole: true },
+    });
+    sendWelcomeEmail(user.email, `${user.firstName} ${user.lastName}`.trim()).catch(() => {});
+  }
+
+  if (!user.isActive) {
+    throw new AppError("Your account is deactivated. Please contact support.", 403);
+  }
+
+  const tokens = await createDeviceSession(user, req, deviceName);
   res.json({
     user: serializeUser(user),
     token: tokens.accessToken,

@@ -13,4 +13,6 @@ export const env = {
     process.env.JWT_REFRESH_SECRET || "rentz_refresh_secret_2026_change_in_prod",
   ACCESS_TOKEN_EXPIRES_IN: "15m",
   REFRESH_TOKEN_EXPIRES_DAYS: 30,
+  GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || "",
+  GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET || "",
 };

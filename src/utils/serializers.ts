@@ -35,8 +35,14 @@ export function serializeUser(user: UserWithRbac) {
     isEmailVerified: user.isEmailVerified,
     isActive: user.isActive,
     ownerKycStatus: user.ownerKycStatus,
+    lenderType: (user.lenderType as "official_hub" | "external") || "external",
     kycDocuments: Array.isArray(user.kycDocuments) ? user.kycDocuments : [],
     ekycData: (user.ekycData as Record<string, unknown> | null) ?? undefined,
+    serviceLocation: user.serviceLocation ?? undefined,
+    serviceLat: user.serviceLat ?? undefined,
+    serviceLng: user.serviceLng ?? undefined,
+    serviceRadiusKm: user.serviceRadiusKm ?? 10,
+    linkedHubId: user.linkedHubId ?? undefined,
     createdAt: user.createdAt.toISOString(),
   };
 }
@@ -82,6 +88,12 @@ export function serializeItem(item: ItemWithRelations) {
           timings: ph.hub.timings,
           phone: ph.hub.phone ?? undefined,
           city: ph.hub.city ?? undefined,
+          lat: ph.hub.lat ?? undefined,
+          lng: ph.hub.lng ?? undefined,
+          radiusKm: ph.hub.radiusKm,
+          servicePolygon: Array.isArray(ph.hub.servicePolygon)
+            ? ph.hub.servicePolygon
+            : undefined,
           isActive: ph.hub.isActive,
         }))
       : [],
@@ -92,8 +104,14 @@ export function serializeItem(item: ItemWithRelations) {
       name: ownerName,
       rating: item.owner?.rating ?? 4.9,
       isVerifiedOwner: item.owner ? item.owner.ownerKycStatus === "APPROVED" : true,
+      lenderType: (item.owner?.lenderType as "official_hub" | "external") || "external",
       location: item.ownerLocation,
       phone: item.ownerPhone ?? item.owner?.phone ?? undefined,
+      serviceLocation: item.owner?.serviceLocation ?? undefined,
+      serviceLat: item.owner?.serviceLat ?? undefined,
+      serviceLng: item.owner?.serviceLng ?? undefined,
+      serviceRadiusKm: item.owner?.serviceRadiusKm ?? 10,
+      linkedHubId: item.owner?.linkedHubId ?? undefined,
     },
     featured: item.featured,
     createdAt: item.createdAt.toISOString(),
