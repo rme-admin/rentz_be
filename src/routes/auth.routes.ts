@@ -17,6 +17,8 @@ import {
   sendVerificationOtpEmail,
   sendWelcomeEmail,
 } from "../services/email.service";
+import { hashSetupToken } from "../services/onboarding.service";
+import { sendSms } from "../services/sms.service";
 
 const passwordResetCodes = new Map<string, { code: string; expiresAt: number }>();
 const registrationOtpCodes = new Map<string, { code: string; expiresAt: number }>();
@@ -156,7 +158,20 @@ router.post("/google", async (req, res) => {
     })
     .parse(req.body || {});
 
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+  const authRow = await prisma.platformConfig.findUnique({
+    where: { key: "google_auth_config" },
+  });
+  const authCfg = authRow?.value as
+    | { enabled?: boolean; clientId?: string; clientSecret?: string }
+    | undefined;
+
+  if (authCfg && authCfg.enabled === false) {
+    throw new AppError("Google Sign-In is currently disabled.", 403);
+  }
+  const googleClientId = (authCfg?.clientId || "").trim() || env.GOOGLE_CLIENT_ID;
+  const googleClientSecret = (authCfg?.clientSecret || "").trim() || env.GOOGLE_CLIENT_SECRET;
+
+  if (!googleClientId || !googleClientSecret) {
     throw new AppError("Google Sign-In is not configured on the server.", 500);
   }
 
@@ -169,8 +184,8 @@ router.post("/google", async (req, res) => {
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         code,
-        client_id: env.GOOGLE_CLIENT_ID,
-        client_secret: env.GOOGLE_CLIENT_SECRET,
+        client_id: googleClientId,
+        client_secret: googleClientSecret,
         redirect_uri: "postmessage",
         grant_type: "authorization_code",
       }),
@@ -222,7 +237,7 @@ router.post("/google", async (req, res) => {
       family_name?: string;
       name?: string;
     };
-    if (!infoResp.ok || info.aud !== env.GOOGLE_CLIENT_ID || !info.email) {
+    if (!infoResp.ok || info.aud !== googleClientId || !info.email) {
       throw new AppError("Invalid Google ID token.", 401);
     }
     googleEmail = info.email.toLowerCase().trim();
@@ -444,7 +459,10 @@ router.post("/send-mobile-otp", async (req, res) => {
     code,
     expiresAt: Date.now() + 10 * 60 * 1000,
   });
-  console.log(`[RentZ Mobile OTP] ${normalizedPhone}: ${code}`);
+  sendSms(
+    normalizedPhone,
+    `RentZ Verification Code: ${code}. Valid for 10 minutes.`
+  ).catch(() => {});
 
   const existingUser = await prisma.user.findFirst({
     where: {
@@ -633,6 +651,45 @@ router.post("/reset-password", async (req, res) => {
   passwordResetCodes.delete(normalizedEmail);
 
   res.json({ ok: true, message: "Password updated successfully. Please sign in." });
+});
+
+router.post("/set-password", async (req, res) => {
+  const { email, token, newPassword } = z
+    .object({
+      email: z.string().email(),
+      token: z.string().min(10),
+      newPassword: z.string().min(6),
+    })
+    .parse(req.body);
+
+  const normalizedEmail = email.toLowerCase().trim();
+  const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+  if (!user) {
+    throw new AppError("Account not found.", 404);
+  }
+
+  const ekyc = (user.ekycData as Record<string, unknown> | null) || {};
+  const savedHash = typeof ekyc.passwordSetupTokenHash === "string" ? ekyc.passwordSetupTokenHash : "";
+  const expiresAt = typeof ekyc.passwordSetupExpiresAt === "string" ? Date.parse(ekyc.passwordSetupExpiresAt) : 0;
+
+  if (!savedHash || savedHash !== hashSetupToken(token.trim()) || !expiresAt || expiresAt < Date.now()) {
+    throw new AppError("This password setup link is invalid or has expired.", 400);
+  }
+
+  const passwordHash = await bcrypt.hash(newPassword, 10);
+  const { passwordSetupTokenHash: _h, passwordSetupExpiresAt: _e, ...restEkyc } = ekyc;
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      passwordHash,
+      ekycData: restEkyc as import("../../generated/prisma/client").Prisma.InputJsonValue,
+    },
+  });
+
+  res.json({
+    ok: true,
+    message: "Your password has been set! You can now sign in.",
+  });
 });
 
 router.get("/me", requireAuth, (req, res) => {

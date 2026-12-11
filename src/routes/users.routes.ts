@@ -5,6 +5,7 @@ import { prisma } from "../config/prisma";
 import { requireAuth, requireRole, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeUser } from "../utils/serializers";
+import { sendRegistrationAndSetPasswordNotice } from "../services/onboarding.service";
 
 const router = Router();
 
@@ -22,13 +23,28 @@ const createUserSchema = z.object({
   isVerified: z.boolean().optional(),
 });
 
-router.get("/", requireAuth, requireRole("admin"), async (_req, res) => {
-  const users = await prisma.user.findMany({
-    include: { rbacRole: true },
-    orderBy: { createdAt: "desc" },
-  });
-  res.json({ users: users.map(serializeUser) });
-});
+function canViewOrHardDelete(reqUser: { role: string; rbacRole?: { permissions?: unknown } | null }): boolean {
+  if (reqUser.role === "admin") return true;
+  const perms = Array.isArray(reqUser.rbacRole?.permissions)
+    ? (reqUser.rbacRole!.permissions as string[])
+    : [];
+  return perms.includes("*") || perms.includes("users-hard-delete") || perms.includes("users-restore");
+}
+
+router.get(
+  "/",
+  requireAuth,
+  requireAdminOrPerm("users-list", "providers-list", "requests-ekyc", "requests-provider", "users-hard-delete", "users-restore"),
+  async (req, res) => {
+    const canSeeDeleted = canViewOrHardDelete(req.user!);
+    const users = await prisma.user.findMany({
+      where: canSeeDeleted ? undefined : { deletedAt: null },
+      include: { rbacRole: true },
+      orderBy: { createdAt: "desc" },
+    });
+    res.json({ users: users.map(serializeUser) });
+  }
+);
 
 router.get("/:id", requireAuth, async (req, res) => {
   const id = String(req.params.id);
@@ -36,7 +52,7 @@ router.get("/:id", requireAuth, async (req, res) => {
     throw new AppError("Not authorized", 403);
   }
   const user = await prisma.user.findUnique({ where: { id }, include: { rbacRole: true } });
-  if (!user) {
+  if (!user || (user.deletedAt && !canViewOrHardDelete(req.user!))) {
     throw new AppError("User not found", 404);
   }
   res.json({ user: serializeUser(user) });
@@ -70,6 +86,14 @@ router.post("/", requireAuth, requireAdminOrPerm("users-add", "providers-add"), 
       kycDocuments: [],
     },
   });
+
+  sendRegistrationAndSetPasswordNotice({
+    userId: user.id,
+    email: user.email,
+    phone: user.phone,
+    firstName: user.firstName,
+    originHeader: req.headers.origin,
+  }).catch(() => {});
 
   res.status(201).json({ user: serializeUser(user) });
 });
@@ -119,10 +143,61 @@ router.put("/:id", requireAuth, async (req, res) => {
   res.json({ user: serializeUser(updated) });
 });
 
-router.delete("/:id", requireAuth, requireAdminOrPerm("users-delete"), async (req, res) => {
+router.delete("/:id", requireAuth, requireAdminOrPerm("users-delete", "users-hard-delete"), async (req, res) => {
   const id = String(req.params.id);
-  await prisma.user.delete({ where: { id } });
-  res.json({ success: true });
+  if (id === req.user!.id) {
+    throw new AppError("You cannot delete your own account.", 400);
+  }
+  const isHard = req.query.hard === "true";
+  const target = await prisma.user.findUnique({ where: { id } });
+  if (!target) {
+    throw new AppError("User not found", 404);
+  }
+
+  if (isHard) {
+    const perms = Array.isArray((req.user as { rbacRole?: { permissions?: unknown } | null }).rbacRole?.permissions)
+      ? ((req.user as { rbacRole?: { permissions?: unknown } | null }).rbacRole!.permissions as string[])
+      : [];
+    const allowedHard =
+      req.user!.role === "admin" || perms.includes("*") || perms.includes("users-hard-delete");
+    if (!allowedHard) {
+      throw new AppError("Only Admin or authorized staff can perform permanent hard deletion.", 403);
+    }
+    await prisma.user.delete({ where: { id } });
+    res.json({ success: true, mode: "hard" });
+    return;
+  }
+
+  const [, updated] = await prisma.$transaction([
+    prisma.session.updateMany({
+      where: { userId: id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    }),
+    prisma.user.update({
+      where: { id },
+      data: {
+        deletedAt: new Date(),
+        deletedBy: req.user!.id,
+        isActive: false,
+      },
+      include: { rbacRole: true },
+    }),
+  ]);
+  res.json({ success: true, mode: "soft", user: serializeUser(updated) });
+});
+
+router.post("/:id/restore", requireAuth, requireAdminOrPerm("users-restore", "users-hard-delete"), async (req, res) => {
+  const id = String(req.params.id);
+  const updated = await prisma.user.update({
+    where: { id },
+    data: {
+      deletedAt: null,
+      deletedBy: null,
+      isActive: true,
+    },
+    include: { rbacRole: true },
+  });
+  res.json({ user: serializeUser(updated) });
 });
 
 router.patch("/:id/toggle-active", requireAuth, requireAdminOrPerm("users-status", "providers-status"), async (req, res) => {

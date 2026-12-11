@@ -1,5 +1,6 @@
 import nodemailer from "nodemailer";
 import { prisma } from "../config/prisma";
+import { env } from "../config/env";
 
 export interface SmtpConfig {
   provider: "zoho" | string;
@@ -68,6 +69,7 @@ export function renderRentzEmailHtml(params: {
   title: string;
   bodyHtml: string;
 }): string {
+  const siteOrigin = (env.CORS_ORIGIN.split(",")[0]?.trim() || "https://rentz.live").replace(/\/$/, "");
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -89,8 +91,8 @@ export function renderRentzEmailHtml(params: {
             <td style="padding:24px 32px 18px;border-bottom:1px solid #f1f5f9;">
               <table role="presentation" cellspacing="0" cellpadding="0">
                 <tr>
-                  <td style="width:36px;height:36px;background-color:#118C0D;border-radius:10px;text-align:center;vertical-align:middle;color:#ffffff;font-weight:900;font-size:20px;line-height:36px;">
-                    R
+                  <td style="vertical-align:middle;">
+                    <img src="${siteOrigin}/logo.svg" alt="RentZ" width="48" height="36" style="display:block;height:36px;width:auto;border:0;" />
                   </td>
                   <td style="padding-left:10px;vertical-align:middle;">
                     <span style="font-size:22px;font-weight:900;letter-spacing:-0.5px;color:#000000;">Rent</span><span style="font-size:22px;font-weight:900;letter-spacing:-0.5px;color:#118C0D;">Z</span>

@@ -154,6 +154,7 @@ router.patch("/manual/:userId/review", requireAuth, requireAdminOrPerm("users-ek
       aadhaarSnapshotUrl: z.string().optional().default(""),
       panDocVerified: z.boolean().default(false),
       panSnapshotUrl: z.string().optional().default(""),
+      profilePhotoUrl: z.string().optional().default(""),
       notes: z.string().optional().default(""),
       videoCallLink: z.string().optional().default(""),
       needInfoType: z.enum(["file", "text"]).optional().default("text"),
@@ -243,6 +244,7 @@ router.patch("/manual/:userId/review", requireAuth, requireAdminOrPerm("users-ek
     age: effectiveAge,
     panVerified:
       data.decision === "VERIFIED" && Boolean(existing.panNumber) && data.panDocVerified,
+    photoUrl: data.profilePhotoUrl || (existing.photoUrl as string | undefined),
     verifiedAt:
       data.decision === "VERIFIED"
         ? now.toISOString()
@@ -269,6 +271,7 @@ router.patch("/manual/:userId/review", requireAuth, requireAdminOrPerm("users-ek
         panVerified:
           data.decision === "VERIFIED" && Boolean(existing.panNumber) && data.panDocVerified,
         manualReview,
+        ...(data.profilePhotoUrl ? { photoUrl: data.profilePhotoUrl } : {}),
         needInfoType: data.decision === "NEED_INFO" ? data.needInfoType : null,
         needInfoPrompt: data.decision === "NEED_INFO" ? data.needInfoPrompt : null,
         rejectionReason: data.decision === "REJECTED" ? data.rejectionReason : null,
@@ -278,7 +281,10 @@ router.patch("/manual/:userId/review", requireAuth, requireAdminOrPerm("users-ek
     }),
     prisma.user.update({
       where: { id: userId },
-      data: { ekycData },
+      data: {
+        ekycData,
+        ...(data.profilePhotoUrl ? { profilePhotoUrl: data.profilePhotoUrl } : {}),
+      },
       include: { rbacRole: true },
     }),
   ]);

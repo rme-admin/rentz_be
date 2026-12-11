@@ -61,12 +61,15 @@ model User {
   lenderType      String          @default("external")
   kycDocuments    Json            @default("[]")
   ekycData        Json?
+  profilePhotoUrl String?         @db.LongText
   serviceLocation String?
   serviceLat      Float?
   serviceLng      Float?
   serviceRadiusKm Float?          @default(10)
   linkedHubId     String?
   rating          Float           @default(4.8)
+  deletedAt       DateTime?
+  deletedBy       String?
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
 
@@ -330,4 +333,19 @@ model EkycRecord {
 
   @@index([userId, isActive])
   @@map("ekyc_records")
+}
+
+model LetterheadPrint {
+  id            String   @id @default(cuid())
+  referenceId   String   @unique
+  title         String
+  pageFormat    String   @default("A4")
+  blocks        Json     @default("[]")
+  headerMeta    Json?
+  printedById   String
+  printedByName String
+  printedAt     DateTime @default(now())
+
+  @@index([printedAt])
+  @@map("letterhead_prints")
 }
