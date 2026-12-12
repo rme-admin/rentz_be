@@ -1,0 +1,64 @@
+name: Build and deploy to Catalyst
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One deploy at a time; a newer push waits for the running one
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        # generate never connects; the config just needs some DATABASE_URL
+        run: npx prisma generate --config prisma7.config.ts
+        env:
+          DATABASE_URL: mysql://ci:ci@localhost:3306/rentz
+
+      - name: Build
+        run: npm run build
+
+      - name: Apply schema to database
+        if: github.event_name != 'pull_request'
+        # No --accept-data-loss: a change that would drop data fails here and stops the deploy
+        run: npx prisma db push --config prisma7.config.ts
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+
+      - name: Assemble AppSail bundle
+        if: github.event_name != 'pull_request'
+        run: |
+          npm prune --omit=dev
+          cp -r dist node_modules public package.json appsail-nodejs/
+
+      - name: Deploy to AppSail
+        if: github.event_name != 'pull_request'
+        # Org and project ids are not secret; the CLI needs both when run with a token
+        # --dc in: the account is on zoho.in; without it the CLI assumes the US data center
+        run: >-
+          npx -y zcatalyst-cli deploy --only appsail
+          --dc in
+          --non-interactive
+          --org 60098627570
+          --project 95455000000013050
+          --token "$CATALYST_TOKEN"
+        env:
+          CATALYST_TOKEN: ${{ secrets.CATALYST_TOKEN }}

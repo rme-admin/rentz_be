@@ -4,6 +4,7 @@ import path from "path";
 import { z } from "zod";
 import { requireAuth } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
+import { saveFile } from "../services/objectStore";
 
 const router = Router();
 
@@ -58,6 +59,7 @@ router.post("/", requireAuth, async (req, res) => {
   const filePath = path.join(targetDir, storedName);
 
   await fs.writeFile(filePath, buffer);
+  await saveFile(filePath, req);
 
   const relativePath = `/public/${folder}/${storedName}`;
   res.status(201).json({

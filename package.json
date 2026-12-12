@@ -26,6 +26,7 @@
     "mariadb": "^3.5.5",
     "morgan": "^1.12.1",
     "nodemailer": "^10.6.1",
+    "zcatalyst-sdk-node": "^3.4.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

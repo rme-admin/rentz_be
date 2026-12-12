@@ -3,7 +3,9 @@ import dotenv from "dotenv";
 dotenv.config();
 
 export const env = {
-  PORT: parseInt(process.env.PORT || "4000", 10),
+  // Catalyst AppSail assigns the port via X_ZOHO_CATALYST_LISTEN_PORT
+  PORT: parseInt(process.env.X_ZOHO_CATALYST_LISTEN_PORT || process.env.PORT || "4000", 10),
+  ON_APPSAIL: Boolean(process.env.X_ZOHO_CATALYST_LISTEN_PORT),
   NODE_ENV: process.env.NODE_ENV || "development",
   DATABASE_URL: process.env.DATABASE_URL || "mysql://root@127.0.0.1:3306/rentz",
   CORS_ORIGIN: process.env.CORS_ORIGIN || "http://localhost:3000",
