@@ -13,9 +13,9 @@ export async function getSmsConfigFromDb(): Promise<SmsGatewayConfig> {
   const row = await prisma.platformConfig.findUnique({ where: { key: "sms_config" } });
   const raw = (row?.value as Partial<SmsGatewayConfig> | undefined) || {};
   return {
-    enabled: raw.enabled ?? Boolean(process.env.SMS_WEBHOOK_URL),
+    enabled: raw.enabled ?? false,
     provider: raw.provider || "webhook",
-    webhookUrl: raw.webhookUrl || process.env.SMS_WEBHOOK_URL || "",
+    webhookUrl: raw.webhookUrl || "",
     apiKey: raw.apiKey || "",
     senderId: raw.senderId || "RENTZ",
     templateId: raw.templateId || "",
