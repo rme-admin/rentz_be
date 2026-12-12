@@ -177,11 +177,20 @@ router.post("/google", async (req, res) => {
   if (authCfg && authCfg.enabled === false) {
     throw new AppError("Google Sign-In is currently disabled.", 403);
   }
-  const googleClientId = (authCfg?.clientId || "").trim() || env.GOOGLE_CLIENT_ID;
-  const googleClientSecret = (authCfg?.clientSecret || "").trim() || env.GOOGLE_CLIENT_SECRET;
+  const googleClientId = (authCfg?.clientId || "").trim();
+  const googleClientSecret = (authCfg?.clientSecret || "").trim();
 
-  if (!googleClientId || !googleClientSecret) {
-    throw new AppError("Google Sign-In is not configured on the server.", 500);
+  if (!googleClientId) {
+    throw new AppError(
+      "Google Sign-In Client ID is not configured on the server. Set it in Admin Panel → Google Sign-In.",
+      500
+    );
+  }
+  if (code && !googleClientSecret) {
+    throw new AppError(
+      "Google Sign-In Client Secret is not configured on the server. Set it in Admin Panel → Google Sign-In.",
+      500
+    );
   }
 
   let resolvedAccessToken = accessToken || "";

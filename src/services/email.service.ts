@@ -218,7 +218,8 @@ export async function sendDraftOrderReminderEmail(params: {
   itemId: string;
   stageLabel: "15-minute" | "30-minute" | "8-hour";
 }) {
-  const resumeUrl = `${process.env.FRONTEND_URL || "https://rentz.live"}/items/${params.itemId}`;
+  const siteOrigin = (env.CORS_ORIGIN.split(",")[0]?.trim() || "https://rentz.live").replace(/\/$/, "");
+  const resumeUrl = `${siteOrigin}/items/${params.itemId}`;
   return sendEmail({
     to: params.to,
     subject: `Complete your pending RentZ order for ${params.itemTitle}`,

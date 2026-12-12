@@ -231,8 +231,7 @@ router.get("/bootstrap", async (_req, res) => {
     (cfgMap.get("google_auth_config") as typeof DEFAULT_GOOGLE_AUTH_CONFIG | undefined) ??
     DEFAULT_GOOGLE_AUTH_CONFIG;
   const resolvedGoogleAuthEnabled = rawGoogleAuthCfg.enabled !== false;
-  const resolvedGoogleClientId =
-    (rawGoogleAuthCfg.clientId || "").trim() || env.GOOGLE_CLIENT_ID || "";
+  const resolvedGoogleClientId = (rawGoogleAuthCfg.clientId || "").trim();
 
   res.json({
     hubs,
@@ -264,9 +263,7 @@ router.get("/bootstrap", async (_req, res) => {
     googleAuthConfig: {
       enabled: resolvedGoogleAuthEnabled,
       clientId: resolvedGoogleAuthEnabled ? resolvedGoogleClientId : "",
-      hasClientSecret: Boolean(
-        (rawGoogleAuthCfg.clientSecret || "").trim() || env.GOOGLE_CLIENT_SECRET
-      ),
+      hasClientSecret: Boolean((rawGoogleAuthCfg.clientSecret || "").trim()),
     },
     faqs: cfgMap.get("help_faqs") ?? DEFAULT_FAQS,
     identityDocs,
@@ -307,8 +304,8 @@ router.get("/razorpay", requireAuth, requireAdminOrPerm("master-razorpay-edit", 
   res.json({
     razorpayConfig: {
       ...raw,
-      keySecret: "",
-      webhookSecret: "",
+      keySecret: (raw.keySecret as string) || "",
+      webhookSecret: (raw.webhookSecret as string) || "",
       hasKeySecret: Boolean(raw.keySecret),
       hasWebhookSecret: Boolean(raw.webhookSecret),
     },
@@ -343,8 +340,8 @@ router.put("/razorpay", requireAuth, requireAdminOrPerm("master-razorpay-edit", 
   res.json({
     razorpayConfig: {
       ...finalValue,
-      keySecret: "",
-      webhookSecret: "",
+      keySecret: finalValue.keySecret || "",
+      webhookSecret: finalValue.webhookSecret || "",
       hasKeySecret: Boolean(finalValue.keySecret),
       hasWebhookSecret: Boolean(finalValue.webhookSecret),
     },
@@ -446,7 +443,7 @@ router.put("/pages/:slug", requireAuth, requireAdminOrPerm("master-pages-edit"),
           where: { isActive: true },
           select: { email: true, firstName: true },
         });
-        const frontendUrl = process.env.FRONTEND_URL || "https://rentz.live";
+        const frontendUrl = env.CORS_ORIGIN.split(",")[0]?.trim() || "https://rentz.live";
         for (const u of users) {
           if (!u.email) continue;
           await sendEmail({
@@ -534,7 +531,7 @@ router.get("/smtp", requireAuth, requireAdminOrPerm("master-smtp-edit", "master-
   res.json({
     smtpConfig: {
       ...raw,
-      pass: "",
+      pass: (raw.pass as string) || "",
       hasPassword: Boolean(raw.pass),
     },
   });
@@ -572,7 +569,7 @@ router.put("/smtp", requireAuth, requireAdminOrPerm("master-smtp-edit", "master-
   res.json({
     smtpConfig: {
       ...finalValue,
-      pass: "",
+      pass: finalValue.pass || "",
       hasPassword: true,
     },
   });
@@ -594,7 +591,7 @@ router.get("/cashfree", requireAuth, requireAdminOrPerm("master-cashfree-edit", 
   res.json({
     cashfreeConfig: {
       ...cashfreeConfig,
-      clientSecret: "",
+      clientSecret: cashfreeConfig.clientSecret || "",
       hasClientSecret: Boolean(cashfreeConfig.clientSecret),
     },
   });
@@ -628,7 +625,7 @@ router.put("/cashfree", requireAuth, requireAdminOrPerm("master-cashfree-edit", 
   res.json({
     cashfreeConfig: {
       ...finalValue,
-      clientSecret: "",
+      clientSecret: finalValue.clientSecret || "",
       hasClientSecret: Boolean(finalValue.clientSecret),
     },
   });
@@ -799,7 +796,7 @@ router.get(
       googleMapsConfig: {
         ...DEFAULT_GOOGLE_MAPS_CONFIG,
         ...raw,
-        apiKey: "",
+        apiKey: raw.apiKey || "",
         hasApiKey: Boolean(raw.apiKey),
       },
     });
@@ -844,7 +841,7 @@ router.put(
     res.json({
       googleMapsConfig: {
         ...finalValue,
-        apiKey: "",
+        apiKey: finalValue.apiKey || "",
         hasApiKey: Boolean(finalValue.apiKey),
       },
     });
@@ -865,9 +862,9 @@ router.get(
     res.json({
       googleAuthConfig: {
         enabled: raw.enabled !== false,
-        clientId: raw.clientId || "",
-        clientSecret: "",
-        hasClientSecret: Boolean((raw.clientSecret || "").trim() || env.GOOGLE_CLIENT_SECRET),
+        clientId: (raw.clientId || "").trim(),
+        clientSecret: (raw.clientSecret || "").trim(),
+        hasClientSecret: Boolean((raw.clientSecret || "").trim()),
       },
     });
   }
@@ -909,8 +906,8 @@ router.put(
       googleAuthConfig: {
         enabled: finalValue.enabled,
         clientId: finalValue.clientId,
-        clientSecret: "",
-        hasClientSecret: Boolean(finalValue.clientSecret || env.GOOGLE_CLIENT_SECRET),
+        clientSecret: finalValue.clientSecret || "",
+        hasClientSecret: Boolean(finalValue.clientSecret),
       },
     });
   }
@@ -925,7 +922,7 @@ router.get(
     res.json({
       smsConfig: {
         ...cfg,
-        apiKey: "",
+        apiKey: cfg.apiKey || "",
         hasApiKey: Boolean(cfg.apiKey),
       },
     });
@@ -963,7 +960,7 @@ router.put(
     res.json({
       smsConfig: {
         ...finalValue,
-        apiKey: "",
+        apiKey: finalValue.apiKey || "",
         hasApiKey: Boolean(finalValue.apiKey),
       },
     });
