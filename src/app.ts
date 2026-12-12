@@ -6,6 +6,7 @@ import morgan from "morgan";
 import { env } from "./config/env";
 import { errorHandler } from "./middleware/errorHandler";
 import { createRateLimiter } from "./middleware/rateLimit";
+import { restorePublicFiles } from "./services/objectStore";
 
 import authRoutes from "./routes/auth.routes";
 import itemsRoutes from "./routes/items.routes";
