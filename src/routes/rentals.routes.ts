@@ -300,6 +300,11 @@ router.post("/", requireAuth, async (req, res) => {
     where: { userId: req.user!.id, itemId: item.id },
   });
 
+  // Remove any saved draft order for this item now that booking is submitted
+  await prisma.draftOrder.deleteMany({
+    where: { userId: req.user!.id, itemId: item.id },
+  });
+
   sendRentalStatusEmail({
     to: req.user!.email,
     renterName: `${req.user!.firstName} ${req.user!.lastName}`,

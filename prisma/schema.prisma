@@ -61,12 +61,15 @@ model User {
   lenderType      String          @default("external")
   kycDocuments    Json            @default("[]")
   ekycData        Json?
+  profilePhotoUrl String?         @db.LongText
   serviceLocation String?
   serviceLat      Float?
   serviceLng      Float?
   serviceRadiusKm Float?          @default(10)
   linkedHubId     String?
   rating          Float           @default(4.8)
+  deletedAt       DateTime?
+  deletedBy       String?
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
 
@@ -75,6 +78,7 @@ model User {
   wishlistItems   WishlistItem[]
   sessions        Session[]
   ekycRecords     EkycRecord[]
+  draftOrders     DraftOrder[]
 
   @@map("users")
 }
@@ -330,4 +334,40 @@ model EkycRecord {
 
   @@index([userId, isActive])
   @@map("ekyc_records")
+}
+
+model LetterheadPrint {
+  id            String   @id @default(cuid())
+  referenceId   String   @unique
+  title         String
+  pageFormat    String   @default("A4")
+  blocks        Json     @default("[]")
+  headerMeta    Json?
+  printedById   String
+  printedByName String
+  printedAt     DateTime @default(now())
+
+  @@index([printedAt])
+  @@map("letterhead_prints")
+}
+
+model DraftOrder {
+  id              String   @id @default(cuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  itemId          String
+  itemTitle       String
+  itemImage       String?  @db.Text
+  draftData       Json
+  reminder15mSent Boolean  @default(false)
+  reminder30mSent Boolean  @default(false)
+  reminder8hSent  Boolean  @default(false)
+  expiresAt       DateTime
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([userId, itemId])
+  @@index([userId, updatedAt])
+  @@index([expiresAt])
+  @@map("draft_orders")
 }

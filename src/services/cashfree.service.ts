@@ -5,6 +5,7 @@ export interface CashfreeDbConfig {
   clientSecret: string;
   environment: "sandbox" | "production";
   ekycMode: "manual" | "automatic";
+  lenderEkycMode: "manual" | "automatic";
   highValueThreshold: number; // Default ₹5000
   ekycExpiryDays: number; // Default 365
   extensionDeadlineHours: number; // Default 36
@@ -15,6 +16,7 @@ export const DEFAULT_CASHFREE_CONFIG: CashfreeDbConfig = {
   clientSecret: "",
   environment: "sandbox",
   ekycMode: "manual",
+  lenderEkycMode: "manual",
   highValueThreshold: 5000,
   ekycExpiryDays: 365,
   extensionDeadlineHours: 36,
@@ -31,6 +33,7 @@ export async function getCashfreeConfigFromDb(): Promise<CashfreeDbConfig> {
     clientSecret: val.clientSecret || "",
     environment: val.environment === "production" ? "production" : "sandbox",
     ekycMode: val.ekycMode === "automatic" ? "automatic" : "manual",
+    lenderEkycMode: val.lenderEkycMode === "automatic" ? "automatic" : "manual",
     highValueThreshold:
       typeof val.highValueThreshold === "number" && val.highValueThreshold > 0
         ? val.highValueThreshold

@@ -38,11 +38,14 @@ export function serializeUser(user: UserWithRbac) {
     lenderType: (user.lenderType as "official_hub" | "external") || "external",
     kycDocuments: Array.isArray(user.kycDocuments) ? user.kycDocuments : [],
     ekycData: (user.ekycData as Record<string, unknown> | null) ?? undefined,
+    profilePhotoUrl: user.profilePhotoUrl ?? undefined,
     serviceLocation: user.serviceLocation ?? undefined,
     serviceLat: user.serviceLat ?? undefined,
     serviceLng: user.serviceLng ?? undefined,
     serviceRadiusKm: user.serviceRadiusKm ?? 10,
     linkedHubId: user.linkedHubId ?? undefined,
+    deletedAt: user.deletedAt ? user.deletedAt.toISOString() : null,
+    deletedBy: user.deletedBy ?? null,
     createdAt: user.createdAt.toISOString(),
   };
 }
