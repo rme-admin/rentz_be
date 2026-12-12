@@ -78,6 +78,7 @@ model User {
   wishlistItems   WishlistItem[]
   sessions        Session[]
   ekycRecords     EkycRecord[]
+  draftOrders     DraftOrder[]
 
   @@map("users")
 }
@@ -348,4 +349,25 @@ model LetterheadPrint {
 
   @@index([printedAt])
   @@map("letterhead_prints")
+}
+
+model DraftOrder {
+  id              String   @id @default(cuid())
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  itemId          String
+  itemTitle       String
+  itemImage       String?  @db.Text
+  draftData       Json
+  reminder15mSent Boolean  @default(false)
+  reminder30mSent Boolean  @default(false)
+  reminder8hSent  Boolean  @default(false)
+  expiresAt       DateTime
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([userId, itemId])
+  @@index([userId, updatedAt])
+  @@index([expiresAt])
+  @@map("draft_orders")
 }

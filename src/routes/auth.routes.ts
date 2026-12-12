@@ -92,8 +92,17 @@ router.post("/login", async (req, res) => {
     where: { email: normalizedEmail },
     include: { rbacRole: true },
   });
-  if (!user || !user.passwordHash) {
-    throw new AppError("Invalid email or password", 401);
+  if (!user) {
+    throw new AppError(
+      "No account found with this email address. Please check your email or register.",
+      401
+    );
+  }
+  if (!user.passwordHash) {
+    throw new AppError(
+      "This account uses Mobile OTP or Google Sign-In. Please sign in with OTP or Google, or use Forgot Password to set a password.",
+      401
+    );
   }
 
   if (!user.isActive) {
@@ -102,7 +111,7 @@ router.post("/login", async (req, res) => {
 
   const valid = await bcrypt.compare(password, user.passwordHash);
   if (!valid) {
-    throw new AppError("Invalid email or password", 401);
+    throw new AppError("Incorrect password. Please try again or use Forgot Password.", 401);
   }
 
   const tokens = await createDeviceSession(user, req, deviceName);
@@ -297,7 +306,33 @@ router.post("/register", async (req, res) => {
 
   const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
   if (existing) {
-    throw new AppError("An account with this email already exists", 409);
+    throw new AppError(
+      "An account with this email is already registered. Please try logging in instead.",
+      409
+    );
+  }
+
+  const cleanPhone = data.phone.trim();
+  const phoneDigits = cleanPhone.replace(/\D/g, "");
+  if (cleanPhone) {
+    const existingPhoneUser = await prisma.user.findFirst({
+      where: {
+        deletedAt: null,
+        OR: [
+          { phone: cleanPhone },
+          ...(phoneDigits.length >= 10
+            ? [{ phone: { endsWith: phoneDigits.slice(-10) } }]
+            : []),
+        ],
+      },
+      select: { id: true },
+    });
+    if (existingPhoneUser) {
+      throw new AppError(
+        "This phone number is already registered. Please try logging in instead.",
+        409
+      );
+    }
   }
 
   const passwordHash = data.password ? await bcrypt.hash(data.password, 10) : null;
@@ -557,7 +592,10 @@ router.post("/send-otp", async (req, res) => {
 
   const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
   if (existing) {
-    throw new AppError("An account with this email already exists. Please sign in.", 409);
+    throw new AppError(
+      "An account with this email is already registered. Please try logging in instead.",
+      409
+    );
   }
 
   const code = Math.floor(100000 + Math.random() * 900000).toString();

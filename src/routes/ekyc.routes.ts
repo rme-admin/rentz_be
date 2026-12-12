@@ -4,7 +4,11 @@ import { prisma } from "../config/prisma";
 import { requireAuth, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeUser } from "../utils/serializers";
-import { renderRentzEmailHtml, sendEmail } from "../services/email.service";
+import {
+  renderRentzEmailHtml,
+  sendEmail,
+  sendVerificationMeetingInviteEmail,
+} from "../services/email.service";
 import {
   calculateAgeFromDob,
   fetchCashfreeDigiLockerAadhaar,
@@ -483,5 +487,104 @@ router.post("/bank/verify", requireAuth, async (req, res) => {
 
   res.json({ user: serializeUser(updated) });
 });
+
+router.post(
+  "/send-meeting-invite",
+  requireAuth,
+  requireAdminOrPerm(
+    "users-ekyc",
+    "users-ekyc-review",
+    "requests-provider",
+    "requests-provider-action",
+    "orders-verifications"
+  ),
+  async (req, res) => {
+    const data = z
+      .object({
+        userId: z.string().min(1),
+        targetType: z.enum(["customer", "lender", "order"]).default("customer"),
+        requestId: z.string().optional(),
+        meetingLink: z.string().url("Please enter a valid meeting URL (e.g. https://meet.google.com/...)"),
+        timing: z.string().min(2, "Please specify the scheduled date and time."),
+        documentsNeeded: z.string().min(2, "Please list the documents required for verification."),
+        instructions: z.string().min(2, "Please provide instructions for the verification call."),
+      })
+      .parse(req.body);
+
+    const user = await prisma.user.findUnique({ where: { id: data.userId } });
+    if (!user) {
+      throw new AppError("User not found.", 404);
+    }
+
+    const existingEkyc = (user.ekycData as Record<string, unknown> | null) || {};
+    const nextEkycData = {
+      ...existingEkyc,
+      ...(data.targetType === "lender"
+        ? {
+            lenderVideoCallLink: data.meetingLink.trim(),
+            lenderMeetingTiming: data.timing.trim(),
+            lenderMeetingInvitedAt: new Date().toISOString(),
+          }
+        : {
+            videoCallLink: data.meetingLink.trim(),
+            meetingTiming: data.timing.trim(),
+            meetingInvitedAt: new Date().toISOString(),
+          }),
+    };
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { ekycData: nextEkycData },
+    });
+
+    if (data.targetType === "order" && data.requestId) {
+      const rental = await prisma.rentalRequest.findUnique({
+        where: { id: data.requestId },
+      });
+      if (rental) {
+        const rev = (rental.adminKycReview as Record<string, unknown> | null) || {};
+        await prisma.rentalRequest.update({
+          where: { id: rental.id },
+          data: {
+            adminKycReview: {
+              ...rev,
+              videoCallLink: data.meetingLink.trim(),
+            },
+          },
+        });
+      }
+    }
+
+    const kycTypeLabel =
+      data.targetType === "lender"
+        ? "Lender Partner eKYC"
+        : data.targetType === "order"
+        ? `Order Verification (${data.requestId || "Rental"})`
+        : "Customer Account eKYC";
+
+    const recipientName = `${user.firstName} ${user.lastName}`.trim() || "User";
+    const emailRes = await sendVerificationMeetingInviteEmail({
+      to: user.email,
+      recipientName,
+      kycTypeLabel,
+      meetingLink: data.meetingLink.trim(),
+      timing: data.timing.trim(),
+      documentsNeeded: data.documentsNeeded.trim(),
+      instructions: data.instructions.trim(),
+    });
+
+    if (!emailRes.sent) {
+      throw new AppError(
+        emailRes.reason || "Meeting link saved, but failed to send invitation email. Check Zoho SMTP settings.",
+        500
+      );
+    }
+
+    res.json({
+      ok: true,
+      message: `Meeting invitation sent to ${user.email}.`,
+    });
+  }
+);
 
 export default router;

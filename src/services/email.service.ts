@@ -210,3 +210,64 @@ export async function sendRentalStatusEmail(params: {
     text: `Booking ${params.requestId} (${params.itemTitle}) status: ${params.status}. ${params.note || ""}\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
   });
 }
+
+export async function sendDraftOrderReminderEmail(params: {
+  to: string;
+  renterName: string;
+  itemTitle: string;
+  itemId: string;
+  stageLabel: "15-minute" | "30-minute" | "8-hour";
+}) {
+  const resumeUrl = `${process.env.FRONTEND_URL || "https://rentz.live"}/items/${params.itemId}`;
+  return sendEmail({
+    to: params.to,
+    subject: `Complete your pending RentZ order for ${params.itemTitle}`,
+    html: renderRentzEmailHtml({
+      title: "Your RentZ Order Draft is Waiting",
+      bodyHtml: `
+        <p style="margin:0 0 10px;">Hi ${params.renterName},</p>
+        <p style="margin:0 0 12px;">You started a rental booking for <strong>${params.itemTitle}</strong> and saved your progress as a draft.</p>
+        <p style="margin:0 0 16px;">Your entered dates, delivery details, and documents are safely saved so you can pick up right where you left off. Drafts are automatically cleared after 24 hours.</p>
+        <div style="margin:18px 0;">
+          <a href="${resumeUrl}" style="display:inline-block;padding:12px 24px;background-color:#118C0D;color:#ffffff;font-weight:700;text-decoration:none;border-radius:9999px;font-size:13px;">Resume Your Order</a>
+        </div>
+        <p style="margin:0;font-size:12px;color:#64748b;">Reminder (${params.stageLabel} check-in): If you no longer wish to rent this item, you can discard the draft when you log in.</p>
+      `,
+    }),
+    text: `Hi ${params.renterName}, you have a pending draft order for ${params.itemTitle}. Resume here: ${resumeUrl}. Drafts auto-clear after 24 hours.\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
+  });
+}
+
+export async function sendVerificationMeetingInviteEmail(params: {
+  to: string;
+  recipientName: string;
+  kycTypeLabel: string;
+  meetingLink: string;
+  timing: string;
+  documentsNeeded: string;
+  instructions: string;
+}) {
+  return sendEmail({
+    to: params.to,
+    subject: `RentZ Video Verification Call Invite — ${params.kycTypeLabel}`,
+    html: renderRentzEmailHtml({
+      title: `Video Verification Scheduled: ${params.kycTypeLabel}`,
+      bodyHtml: `
+        <p style="margin:0 0 10px;">Hi ${params.recipientName},</p>
+        <p style="margin:0 0 14px;">Our verification team is ready for your live video KYC check. Please join the meeting using the details below:</p>
+        <div style="padding:14px 16px;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;margin:0 0 16px;font-size:13px;line-height:1.6;">
+          <p style="margin:0 0 6px;"><strong>Scheduled Timing:</strong> ${params.timing}</p>
+          <p style="margin:0 0 6px;"><strong>Documents Needed:</strong> ${params.documentsNeeded}</p>
+          <p style="margin:0;"><strong>Meeting Link:</strong> <a href="${params.meetingLink}" style="color:#118C0D;font-weight:700;">${params.meetingLink}</a></p>
+        </div>
+        <div style="padding:12px 16px;background-color:#ecfdf5;border-left:3px solid #118C0D;border-radius:8px;margin:0 0 18px;font-size:12px;color:#065f46;white-space:pre-line;">
+          <strong>Instructions:</strong><br/>${params.instructions}
+        </div>
+        <div style="margin:18px 0;">
+          <a href="${params.meetingLink}" style="display:inline-block;padding:12px 24px;background-color:#118C0D;color:#ffffff;font-weight:700;text-decoration:none;border-radius:9999px;font-size:13px;">Join Verification Meeting</a>
+        </div>
+      `,
+    }),
+    text: `Hi ${params.recipientName},\n\nYour ${params.kycTypeLabel} video verification is scheduled.\nTiming: ${params.timing}\nDocuments Needed: ${params.documentsNeeded}\nMeeting Link: ${params.meetingLink}\n\nInstructions:\n${params.instructions}\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
+  });
+}

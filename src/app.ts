@@ -21,6 +21,7 @@ import uploadsRoutes from "./routes/uploads.routes";
 import ekycRoutes from "./routes/ekyc.routes";
 import rbacRoutes from "./routes/rbac.routes";
 import letterheadRoutes from "./routes/letterhead.routes";
+import draftsRoutes from "./routes/drafts.routes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -70,6 +71,7 @@ app.use("/api/uploads", uploadsRoutes);
 app.use("/api/ekyc", ekycRoutes);
 app.use("/api/rbac", rbacRoutes);
 app.use("/api/letterhead", letterheadRoutes);
+app.use("/api/drafts", draftsRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({ error: "Route not found" });
