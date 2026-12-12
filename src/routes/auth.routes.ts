@@ -17,6 +17,8 @@ import {
   sendVerificationOtpEmail,
   sendWelcomeEmail,
 } from "../services/email.service";
+import { hashSetupToken } from "../services/onboarding.service";
+import { sendSms } from "../services/sms.service";
 
 const passwordResetCodes = new Map<string, { code: string; expiresAt: number }>();
 const registrationOtpCodes = new Map<string, { code: string; expiresAt: number }>();
@@ -90,8 +92,17 @@ router.post("/login", async (req, res) => {
     where: { email: normalizedEmail },
     include: { rbacRole: true },
   });
-  if (!user || !user.passwordHash) {
-    throw new AppError("Invalid email or password", 401);
+  if (!user) {
+    throw new AppError(
+      "No account found with this email address. Please check your email or register.",
+      401
+    );
+  }
+  if (!user.passwordHash) {
+    throw new AppError(
+      "This account uses Mobile OTP or Google Sign-In. Please sign in with OTP or Google, or use Forgot Password to set a password.",
+      401
+    );
   }
 
   if (!user.isActive) {
@@ -100,7 +111,7 @@ router.post("/login", async (req, res) => {
 
   const valid = await bcrypt.compare(password, user.passwordHash);
   if (!valid) {
-    throw new AppError("Invalid email or password", 401);
+    throw new AppError("Incorrect password. Please try again or use Forgot Password.", 401);
   }
 
   const tokens = await createDeviceSession(user, req, deviceName);
@@ -147,13 +158,138 @@ router.post("/emp-login", async (req, res) => {
 });
 
 router.post("/google", async (req, res) => {
-  const user = await prisma.user.findUnique({
-    where: { email: "arjun.sharma@example.com" },
+  const { code, idToken, accessToken, deviceName } = z
+    .object({
+      code: z.string().optional(),
+      idToken: z.string().optional(),
+      accessToken: z.string().optional(),
+      deviceName: z.string().optional(),
+    })
+    .parse(req.body || {});
+
+  const authRow = await prisma.platformConfig.findUnique({
+    where: { key: "google_auth_config" },
   });
-  if (!user) {
-    throw new AppError("Demo Google user not found. Run seed script.", 404);
+  const authCfg = authRow?.value as
+    | { enabled?: boolean; clientId?: string; clientSecret?: string }
+    | undefined;
+
+  if (authCfg && authCfg.enabled === false) {
+    throw new AppError("Google Sign-In is currently disabled.", 403);
   }
-  const tokens = await createDeviceSession(user, req);
+  const googleClientId = (authCfg?.clientId || "").trim() || env.GOOGLE_CLIENT_ID;
+  const googleClientSecret = (authCfg?.clientSecret || "").trim() || env.GOOGLE_CLIENT_SECRET;
+
+  if (!googleClientId || !googleClientSecret) {
+    throw new AppError("Google Sign-In is not configured on the server.", 500);
+  }
+
+  let resolvedAccessToken = accessToken || "";
+  let resolvedIdToken = idToken || "";
+
+  if (code) {
+    const tokenResp = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        code,
+        client_id: googleClientId,
+        client_secret: googleClientSecret,
+        redirect_uri: "postmessage",
+        grant_type: "authorization_code",
+      }),
+    });
+    const tokenData = (await tokenResp.json().catch(() => ({}))) as {
+      access_token?: string;
+      id_token?: string;
+      error_description?: string;
+    };
+    if (!tokenResp.ok || (!tokenData.access_token && !tokenData.id_token)) {
+      throw new AppError(
+        tokenData.error_description || "Failed to exchange Google authorization code.",
+        401
+      );
+    }
+    resolvedAccessToken = tokenData.access_token || "";
+    resolvedIdToken = tokenData.id_token || "";
+  }
+
+  let googleEmail = "";
+  let firstName = "";
+  let lastName = "";
+
+  if (resolvedAccessToken) {
+    const userInfoResp = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+      headers: { Authorization: `Bearer ${resolvedAccessToken}` },
+    });
+    const info = (await userInfoResp.json().catch(() => ({}))) as {
+      email?: string;
+      email_verified?: boolean;
+      given_name?: string;
+      family_name?: string;
+      name?: string;
+    };
+    if (!userInfoResp.ok || !info.email) {
+      throw new AppError("Could not fetch Google user profile.", 401);
+    }
+    googleEmail = info.email.toLowerCase().trim();
+    firstName = info.given_name || info.name?.split(" ")[0] || "RentZ";
+    lastName = info.family_name || info.name?.split(" ").slice(1).join(" ") || "";
+  } else if (resolvedIdToken) {
+    const infoResp = await fetch(
+      `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(resolvedIdToken)}`
+    );
+    const info = (await infoResp.json().catch(() => ({}))) as {
+      aud?: string;
+      email?: string;
+      given_name?: string;
+      family_name?: string;
+      name?: string;
+    };
+    if (!infoResp.ok || info.aud !== googleClientId || !info.email) {
+      throw new AppError("Invalid Google ID token.", 401);
+    }
+    googleEmail = info.email.toLowerCase().trim();
+    firstName = info.given_name || info.name?.split(" ")[0] || "RentZ";
+    lastName = info.family_name || info.name?.split(" ").slice(1).join(" ") || "";
+  } else {
+    throw new AppError("Google authorization code or token is required.", 400);
+  }
+
+  let user = await prisma.user.findUnique({
+    where: { email: googleEmail },
+    include: { rbacRole: true },
+  });
+
+  if (!user) {
+    user = await prisma.user.create({
+      data: {
+        id: `user-${Date.now()}`,
+        email: googleEmail,
+        firstName: firstName.trim() || "RentZ",
+        lastName: lastName.trim(),
+        phone: "",
+        address: "",
+        status: "Employed",
+        gender: "Other",
+        role: "renter",
+        isEmailVerified: true,
+        isActive: true,
+        termsAccepted: true,
+        termsAcceptedAt: new Date(),
+        ownerKycStatus: "NOT_APPLIED",
+        kycDocuments: [],
+      },
+      include: { rbacRole: true },
+    });
+    sendWelcomeEmail(user.email, `${user.firstName} ${user.lastName}`.trim()).catch(() => {});
+  }
+
+  if (!user.isActive) {
+    throw new AppError("Your account is deactivated. Please contact support.", 403);
+  }
+
+  const tokens = await createDeviceSession(user, req, deviceName);
   res.json({
     user: serializeUser(user),
     token: tokens.accessToken,
@@ -170,7 +306,33 @@ router.post("/register", async (req, res) => {
 
   const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
   if (existing) {
-    throw new AppError("An account with this email already exists", 409);
+    throw new AppError(
+      "An account with this email is already registered. Please try logging in instead.",
+      409
+    );
+  }
+
+  const cleanPhone = data.phone.trim();
+  const phoneDigits = cleanPhone.replace(/\D/g, "");
+  if (cleanPhone) {
+    const existingPhoneUser = await prisma.user.findFirst({
+      where: {
+        deletedAt: null,
+        OR: [
+          { phone: cleanPhone },
+          ...(phoneDigits.length >= 10
+            ? [{ phone: { endsWith: phoneDigits.slice(-10) } }]
+            : []),
+        ],
+      },
+      select: { id: true },
+    });
+    if (existingPhoneUser) {
+      throw new AppError(
+        "This phone number is already registered. Please try logging in instead.",
+        409
+      );
+    }
   }
 
   const passwordHash = data.password ? await bcrypt.hash(data.password, 10) : null;
@@ -332,7 +494,10 @@ router.post("/send-mobile-otp", async (req, res) => {
     code,
     expiresAt: Date.now() + 10 * 60 * 1000,
   });
-  console.log(`[RentZ Mobile OTP] ${normalizedPhone}: ${code}`);
+  sendSms(
+    normalizedPhone,
+    `RentZ Verification Code: ${code}. Valid for 10 minutes.`
+  ).catch(() => {});
 
   const existingUser = await prisma.user.findFirst({
     where: {
@@ -427,7 +592,10 @@ router.post("/send-otp", async (req, res) => {
 
   const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
   if (existing) {
-    throw new AppError("An account with this email already exists. Please sign in.", 409);
+    throw new AppError(
+      "An account with this email is already registered. Please try logging in instead.",
+      409
+    );
   }
 
   const code = Math.floor(100000 + Math.random() * 900000).toString();
@@ -521,6 +689,45 @@ router.post("/reset-password", async (req, res) => {
   passwordResetCodes.delete(normalizedEmail);
 
   res.json({ ok: true, message: "Password updated successfully. Please sign in." });
+});
+
+router.post("/set-password", async (req, res) => {
+  const { email, token, newPassword } = z
+    .object({
+      email: z.string().email(),
+      token: z.string().min(10),
+      newPassword: z.string().min(6),
+    })
+    .parse(req.body);
+
+  const normalizedEmail = email.toLowerCase().trim();
+  const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
+  if (!user) {
+    throw new AppError("Account not found.", 404);
+  }
+
+  const ekyc = (user.ekycData as Record<string, unknown> | null) || {};
+  const savedHash = typeof ekyc.passwordSetupTokenHash === "string" ? ekyc.passwordSetupTokenHash : "";
+  const expiresAt = typeof ekyc.passwordSetupExpiresAt === "string" ? Date.parse(ekyc.passwordSetupExpiresAt) : 0;
+
+  if (!savedHash || savedHash !== hashSetupToken(token.trim()) || !expiresAt || expiresAt < Date.now()) {
+    throw new AppError("This password setup link is invalid or has expired.", 400);
+  }
+
+  const passwordHash = await bcrypt.hash(newPassword, 10);
+  const { passwordSetupTokenHash: _h, passwordSetupExpiresAt: _e, ...restEkyc } = ekyc;
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      passwordHash,
+      ekycData: restEkyc as import("../../generated/prisma/client").Prisma.InputJsonValue,
+    },
+  });
+
+  res.json({
+    ok: true,
+    message: "Your password has been set! You can now sign in.",
+  });
 });
 
 router.get("/me", requireAuth, (req, res) => {

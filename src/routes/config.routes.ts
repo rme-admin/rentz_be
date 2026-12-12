@@ -1,9 +1,11 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
+import { env } from "../config/env";
 import { requireAuth, requireRole, requireAdminOrPerm } from "../middleware/auth";
 import { sendEmail } from "../services/email.service";
 import { getCashfreeConfigFromDb } from "../services/cashfree.service";
+import { getSmsConfigFromDb, sendSms } from "../services/sms.service";
 
 const router = Router();
 
@@ -64,6 +66,155 @@ const DEFAULT_FAQS = [
   },
 ];
 
+const DEFAULT_EKYC_SETUP_CUSTOMER = {
+  documents: [
+    {
+      id: "doc-aadhaar",
+      name: "Aadhaar Card",
+      description: "Government-issued 12-digit Aadhaar identity card.",
+      isRequired: true,
+      allowPdfOrImage: true,
+      fields: [
+        {
+          id: "aadhaarNumber",
+          label: "12-Digit Aadhaar Number",
+          type: "text",
+          required: true,
+          placeholder: "123456789012",
+          minLength: 12,
+          maxLength: 12,
+          charPattern: "999999999999",
+        },
+        {
+          id: "dob",
+          label: "Date of Birth",
+          type: "date",
+          required: true,
+          placeholder: "YYYY-MM-DD",
+        },
+      ],
+    },
+    {
+      id: "doc-pan",
+      name: "PAN Card",
+      description: "Permanent Account Number card (if available).",
+      isRequired: false,
+      allowPdfOrImage: true,
+      fields: [
+        {
+          id: "panNumber",
+          label: "PAN Number",
+          type: "text",
+          required: false,
+          placeholder: "ABCDE1234F",
+          minLength: 10,
+          maxLength: 10,
+          charPattern: "AAAAA9999A",
+        },
+      ],
+    },
+  ],
+};
+
+const DEFAULT_EKYC_SETUP_LENDER = {
+  documents: [
+    {
+      id: "lender-aadhaar",
+      name: "Aadhaar Card",
+      description: "Authorized signatory 12-digit Aadhaar card.",
+      isRequired: true,
+      allowPdfOrImage: true,
+      fields: [
+        {
+          id: "aadhaarNumber",
+          label: "12-Digit Aadhaar Number",
+          type: "text",
+          required: true,
+          placeholder: "123456789012",
+          minLength: 12,
+          maxLength: 12,
+          charPattern: "999999999999",
+        },
+      ],
+    },
+    {
+      id: "lender-pan",
+      name: "PAN Card",
+      description: "Individual or Business PAN card.",
+      isRequired: true,
+      allowPdfOrImage: true,
+      fields: [
+        {
+          id: "panNumber",
+          label: "PAN Number",
+          type: "text",
+          required: true,
+          placeholder: "ABCDE1234F",
+          minLength: 10,
+          maxLength: 10,
+          charPattern: "AAAAA9999A",
+        },
+      ],
+    },
+  ],
+};
+
+const DEFAULT_CUSTOMER_VERIFICATION_RULES = {
+  enabled: true,
+  requireForAll: false,
+  minItemValue: 5000,
+  minDailyRate: 0,
+  requireForLowRatingBelow: 4.0,
+  requireForOverdueOrRejectedHistory: true,
+  requireForUnverifiedEkyc: true,
+};
+
+const DEFAULT_LEGAL_AGREEMENT_CONFIG = {
+  title: "RentZ Equipment Rental & Security Deposit Agreement",
+  templateBody:
+    "This Rental Agreement is entered into between {{renterName}} (Renter) and {{lenderName}} (Lender/Hub) via RentZ for the equipment {{itemTitle}} from {{startDate}} to {{endDate}}. Total Rental Fee: INR {{totalRent}}. Refundable Security Deposit: INR {{safetyDeposit}}.",
+  termsBullets: [
+    "The Renter agrees to return the equipment in the same condition as received, subject to normal wear and tear.",
+    "Late returns accrue daily interest as configured on the listing.",
+    "Any verified damage or missing accessories may be deducted from the refundable security deposit.",
+    "The equipment may not be sub-leased, transferred, or used for unlawful activities.",
+  ],
+  fields: [
+    {
+      id: "fld-full-name",
+      label: "Full Legal Name",
+      key: "renterFullName",
+      type: "text",
+      required: true,
+    },
+    {
+      id: "fld-ack-condition",
+      label: "I agree to inspect and return the equipment in good condition",
+      key: "ackCondition",
+      type: "checkbox",
+      required: true,
+    },
+  ],
+};
+
+const DEFAULT_GOOGLE_MAPS_CONFIG = {
+  provider: "osm" as "osm" | "google",
+  apiKey: "",
+  enabled: true,
+  enablePlacesAutocomplete: true,
+  enableGeocoding: true,
+  defaultCountry: "IN",
+  defaultLat: 13.3525,
+  defaultLng: 74.7928,
+  defaultZoom: 12,
+};
+
+const DEFAULT_GOOGLE_AUTH_CONFIG = {
+  enabled: true,
+  clientId: "",
+  clientSecret: "",
+};
+
 router.get("/bootstrap", async (_req, res) => {
   const [hubs, categories, configs, identityDocs, websitePages] = await Promise.all([
     prisma.pickupHub.findMany({ orderBy: { name: "asc" } }),
@@ -75,6 +226,13 @@ router.get("/bootstrap", async (_req, res) => {
 
   const cfgMap = new Map(configs.map((c) => [c.key, c.value]));
   const cashfreeCfg = await getCashfreeConfigFromDb();
+  const rawMapsCfg = (cfgMap.get("google_maps_config") as typeof DEFAULT_GOOGLE_MAPS_CONFIG | undefined) ?? DEFAULT_GOOGLE_MAPS_CONFIG;
+  const rawGoogleAuthCfg =
+    (cfgMap.get("google_auth_config") as typeof DEFAULT_GOOGLE_AUTH_CONFIG | undefined) ??
+    DEFAULT_GOOGLE_AUTH_CONFIG;
+  const resolvedGoogleAuthEnabled = rawGoogleAuthCfg.enabled !== false;
+  const resolvedGoogleClientId =
+    (rawGoogleAuthCfg.clientId || "").trim() || env.GOOGLE_CLIENT_ID || "";
 
   res.json({
     hubs,
@@ -83,9 +241,33 @@ router.get("/bootstrap", async (_req, res) => {
     contactConfig: cfgMap.get("contact_config") ?? null,
     highValueThreshold: cashfreeCfg.highValueThreshold,
     ekycMode: cashfreeCfg.ekycMode,
+    lenderEkycMode: cashfreeCfg.lenderEkycMode,
     ekycExpiryDays: cashfreeCfg.ekycExpiryDays,
     extensionDeadlineHours: cashfreeCfg.extensionDeadlineHours,
     verificationCriteria: cfgMap.get("verification_criteria") ?? DEFAULT_VERIFICATION_CRITERIA,
+    ekycSetupCustomer: cfgMap.get("ekyc_setup_customer") ?? DEFAULT_EKYC_SETUP_CUSTOMER,
+    ekycSetupLender: cfgMap.get("ekyc_setup_lender") ?? DEFAULT_EKYC_SETUP_LENDER,
+    customerVerificationRules:
+      cfgMap.get("customer_verification_rules") ?? DEFAULT_CUSTOMER_VERIFICATION_RULES,
+    legalAgreementConfig:
+      cfgMap.get("legal_agreement_config") ?? DEFAULT_LEGAL_AGREEMENT_CONFIG,
+    googleMapsConfig: {
+      ...DEFAULT_GOOGLE_MAPS_CONFIG,
+      ...rawMapsCfg,
+      provider: rawMapsCfg.provider === "google" ? "google" : "osm",
+      apiKey:
+        rawMapsCfg.enabled && rawMapsCfg.provider === "google"
+          ? rawMapsCfg.apiKey || ""
+          : "",
+      hasApiKey: Boolean(rawMapsCfg.apiKey),
+    },
+    googleAuthConfig: {
+      enabled: resolvedGoogleAuthEnabled,
+      clientId: resolvedGoogleAuthEnabled ? resolvedGoogleClientId : "",
+      hasClientSecret: Boolean(
+        (rawGoogleAuthCfg.clientSecret || "").trim() || env.GOOGLE_CLIENT_SECRET
+      ),
+    },
     faqs: cfgMap.get("help_faqs") ?? DEFAULT_FAQS,
     identityDocs,
     websitePages,
@@ -425,6 +607,7 @@ router.put("/cashfree", requireAuth, requireAdminOrPerm("master-cashfree-edit", 
       clientSecret: z.string().default(""),
       environment: z.enum(["sandbox", "production"]).default("sandbox"),
       ekycMode: z.enum(["manual", "automatic"]).default("manual"),
+      lenderEkycMode: z.enum(["manual", "automatic"]).optional().default("manual"),
       highValueThreshold: z.number().min(0).default(5000),
       ekycExpiryDays: z.number().min(1).default(365),
       extensionDeadlineHours: z.number().min(1).default(36),
@@ -480,5 +663,325 @@ router.put("/verification-criteria", requireAuth, requireAdminOrPerm("master-cas
   });
   res.json({ criteria: row.value });
 });
+
+const ekycFieldSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  type: z.enum(["text", "date"]),
+  required: z.boolean().default(true),
+  placeholder: z.string().optional().default(""),
+  minLength: z.number().int().nonnegative().optional(),
+  maxLength: z.number().int().positive().optional(),
+  charPattern: z.string().optional().default(""),
+});
+
+const ekycSetupSchema = z.object({
+  documents: z.array(
+    z.object({
+      id: z.string().min(1),
+      name: z.string().min(1),
+      description: z.string().optional().default(""),
+      isRequired: z.boolean().default(true),
+      allowPdfOrImage: z.boolean().default(true),
+      fields: z.array(ekycFieldSchema).default([]),
+    })
+  ),
+});
+
+router.get("/ekyc-setup/:target", async (req, res) => {
+  const target = req.params.target === "lender" ? "lender" : "customer";
+  const key = target === "lender" ? "ekyc_setup_lender" : "ekyc_setup_customer";
+  const row = await prisma.platformConfig.findUnique({ where: { key } });
+  const fallback = target === "lender" ? DEFAULT_EKYC_SETUP_LENDER : DEFAULT_EKYC_SETUP_CUSTOMER;
+  res.json({ target, setup: row?.value ?? fallback });
+});
+
+router.put(
+  "/ekyc-setup/:target",
+  requireAuth,
+  requireAdminOrPerm("users-ekyc-setup", "lenders-ekyc-setup", "master-docs", "master-cashfree"),
+  async (req, res) => {
+    const target = req.params.target === "lender" ? "lender" : "customer";
+    const key = target === "lender" ? "ekyc_setup_lender" : "ekyc_setup_customer";
+    const setup = ekycSetupSchema.parse(req.body);
+    const row = await prisma.platformConfig.upsert({
+      where: { key },
+      update: { value: setup },
+      create: { key, value: setup },
+    });
+    res.json({ target, setup: row.value });
+  }
+);
+
+router.get("/customer-verification-rules", async (_req, res) => {
+  const row = await prisma.platformConfig.findUnique({
+    where: { key: "customer_verification_rules" },
+  });
+  res.json({ rules: row?.value ?? DEFAULT_CUSTOMER_VERIFICATION_RULES });
+});
+
+router.put(
+  "/customer-verification-rules",
+  requireAuth,
+  requireAdminOrPerm("orders-verifications", "orders-view", "master-cashfree"),
+  async (req, res) => {
+    const rules = z
+      .object({
+        enabled: z.boolean().default(true),
+        requireForAll: z.boolean().default(false),
+        minItemValue: z.number().nonnegative().default(5000),
+        minDailyRate: z.number().nonnegative().default(0),
+        requireForLowRatingBelow: z.number().min(0).max(5).default(4.0),
+        requireForOverdueOrRejectedHistory: z.boolean().default(true),
+        requireForUnverifiedEkyc: z.boolean().default(true),
+      })
+      .parse(req.body);
+
+    const row = await prisma.platformConfig.upsert({
+      where: { key: "customer_verification_rules" },
+      update: { value: rules },
+      create: { key: "customer_verification_rules", value: rules },
+    });
+    res.json({ rules: row.value });
+  }
+);
+
+router.get("/legal-agreement", async (_req, res) => {
+  const row = await prisma.platformConfig.findUnique({
+    where: { key: "legal_agreement_config" },
+  });
+  res.json({ legalAgreementConfig: row?.value ?? DEFAULT_LEGAL_AGREEMENT_CONFIG });
+});
+
+router.put(
+  "/legal-agreement",
+  requireAuth,
+  requireAdminOrPerm("master-agreement", "master-pages", "master-docs"),
+  async (req, res) => {
+    const cfg = z
+      .object({
+        title: z.string().min(2),
+        templateBody: z.string().min(5),
+        termsBullets: z.array(z.string()).default([]),
+        fields: z
+          .array(
+            z.object({
+              id: z.string().min(1),
+              label: z.string().min(1),
+              key: z.string().min(1),
+              type: z.enum(["text", "checkbox", "signature"]).default("text"),
+              required: z.boolean().default(true),
+            })
+          )
+          .default([]),
+      })
+      .parse(req.body);
+
+    const row = await prisma.platformConfig.upsert({
+      where: { key: "legal_agreement_config" },
+      update: { value: cfg },
+      create: { key: "legal_agreement_config", value: cfg },
+    });
+    res.json({ legalAgreementConfig: row.value });
+  }
+);
+
+router.get(
+  "/google-maps",
+  requireAuth,
+  requireAdminOrPerm("master-maps", "master-contact", "master-hubs"),
+  async (_req, res) => {
+    const row = await prisma.platformConfig.findUnique({
+      where: { key: "google_maps_config" },
+    });
+    const raw = (row?.value as typeof DEFAULT_GOOGLE_MAPS_CONFIG | undefined) ?? DEFAULT_GOOGLE_MAPS_CONFIG;
+    res.json({
+      googleMapsConfig: {
+        ...DEFAULT_GOOGLE_MAPS_CONFIG,
+        ...raw,
+        apiKey: "",
+        hasApiKey: Boolean(raw.apiKey),
+      },
+    });
+  }
+);
+
+router.put(
+  "/google-maps",
+  requireAuth,
+  requireAdminOrPerm("master-maps", "master-contact", "master-hubs"),
+  async (req, res) => {
+    const incoming = z
+      .object({
+        provider: z.enum(["osm", "google"]).default("osm"),
+        apiKey: z.string().optional().default(""),
+        enabled: z.boolean().default(true),
+        enablePlacesAutocomplete: z.boolean().default(true),
+        enableGeocoding: z.boolean().default(true),
+        defaultCountry: z.string().min(2).max(4).default("IN"),
+        defaultLat: z.number().default(13.3525),
+        defaultLng: z.number().default(74.7928),
+        defaultZoom: z.number().int().min(3).max(20).default(12),
+      })
+      .parse(req.body);
+
+    const existingRow = await prisma.platformConfig.findUnique({
+      where: { key: "google_maps_config" },
+    });
+    const existing = (existingRow?.value as typeof DEFAULT_GOOGLE_MAPS_CONFIG | undefined) ?? DEFAULT_GOOGLE_MAPS_CONFIG;
+
+    const finalValue = {
+      ...incoming,
+      apiKey: incoming.apiKey.trim() || existing.apiKey || "",
+    };
+
+    await prisma.platformConfig.upsert({
+      where: { key: "google_maps_config" },
+      update: { value: finalValue },
+      create: { key: "google_maps_config", value: finalValue },
+    });
+
+    res.json({
+      googleMapsConfig: {
+        ...finalValue,
+        apiKey: "",
+        hasApiKey: Boolean(finalValue.apiKey),
+      },
+    });
+  }
+);
+
+router.get(
+  "/google-auth",
+  requireAuth,
+  requireAdminOrPerm("master-google-auth", "master-maps", "master-cashfree"),
+  async (_req, res) => {
+    const row = await prisma.platformConfig.findUnique({
+      where: { key: "google_auth_config" },
+    });
+    const raw =
+      (row?.value as typeof DEFAULT_GOOGLE_AUTH_CONFIG | undefined) ??
+      DEFAULT_GOOGLE_AUTH_CONFIG;
+    res.json({
+      googleAuthConfig: {
+        enabled: raw.enabled !== false,
+        clientId: raw.clientId || "",
+        clientSecret: "",
+        hasClientSecret: Boolean((raw.clientSecret || "").trim() || env.GOOGLE_CLIENT_SECRET),
+      },
+    });
+  }
+);
+
+router.put(
+  "/google-auth",
+  requireAuth,
+  requireAdminOrPerm("master-google-auth", "master-maps", "master-cashfree"),
+  async (req, res) => {
+    const incoming = z
+      .object({
+        enabled: z.boolean().default(true),
+        clientId: z.string().optional().default(""),
+        clientSecret: z.string().optional().default(""),
+      })
+      .parse(req.body);
+
+    const existingRow = await prisma.platformConfig.findUnique({
+      where: { key: "google_auth_config" },
+    });
+    const existing =
+      (existingRow?.value as typeof DEFAULT_GOOGLE_AUTH_CONFIG | undefined) ??
+      DEFAULT_GOOGLE_AUTH_CONFIG;
+
+    const finalValue = {
+      enabled: incoming.enabled,
+      clientId: incoming.clientId.trim() || existing.clientId || "",
+      clientSecret: incoming.clientSecret.trim() || existing.clientSecret || "",
+    };
+
+    await prisma.platformConfig.upsert({
+      where: { key: "google_auth_config" },
+      update: { value: finalValue },
+      create: { key: "google_auth_config", value: finalValue },
+    });
+
+    res.json({
+      googleAuthConfig: {
+        enabled: finalValue.enabled,
+        clientId: finalValue.clientId,
+        clientSecret: "",
+        hasClientSecret: Boolean(finalValue.clientSecret || env.GOOGLE_CLIENT_SECRET),
+      },
+    });
+  }
+);
+
+router.get(
+  "/sms",
+  requireAuth,
+  requireAdminOrPerm("master-sms", "master-smtp"),
+  async (_req, res) => {
+    const cfg = await getSmsConfigFromDb();
+    res.json({
+      smsConfig: {
+        ...cfg,
+        apiKey: "",
+        hasApiKey: Boolean(cfg.apiKey),
+      },
+    });
+  }
+);
+
+router.put(
+  "/sms",
+  requireAuth,
+  requireAdminOrPerm("master-sms", "master-smtp"),
+  async (req, res) => {
+    const incoming = z
+      .object({
+        enabled: z.boolean().default(false),
+        provider: z.enum(["webhook", "msg91", "fast2sms", "twilio"]).default("webhook"),
+        webhookUrl: z.string().optional().default(""),
+        apiKey: z.string().optional().default(""),
+        senderId: z.string().optional().default("RENTZ"),
+        templateId: z.string().optional().default(""),
+      })
+      .parse(req.body);
+
+    const existing = await getSmsConfigFromDb();
+    const finalValue = {
+      ...incoming,
+      apiKey: incoming.apiKey.trim() || existing.apiKey || "",
+    };
+
+    await prisma.platformConfig.upsert({
+      where: { key: "sms_config" },
+      update: { value: finalValue },
+      create: { key: "sms_config", value: finalValue },
+    });
+
+    res.json({
+      smsConfig: {
+        ...finalValue,
+        apiKey: "",
+        hasApiKey: Boolean(finalValue.apiKey),
+      },
+    });
+  }
+);
+
+router.post(
+  "/sms-test",
+  requireAuth,
+  requireAdminOrPerm("master-sms", "master-smtp"),
+  async (req, res) => {
+    const { phone } = z.object({ phone: z.string().min(6) }).parse(req.body);
+    const result = await sendSms(
+      phone,
+      "RentZ Test SMS: Your SMS gateway configuration is working!"
+    );
+    res.json(result);
+  }
+);
 
 export default router;

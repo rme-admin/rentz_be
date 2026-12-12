@@ -58,7 +58,7 @@ const itemInputSchema = z.object({
 });
 
 router.get("/", async (req, res) => {
-  const { status, category, search, hubId, ownerId, featured } = req.query;
+  const { status, category, search, hubId, ownerId, featured, page, limit, sort } = req.query;
 
   const where: Record<string, unknown> = {};
 
@@ -90,24 +90,146 @@ router.get("/", async (req, res) => {
       owner: true,
       pickupHubs: { include: { hub: true } },
     },
-    orderBy: { createdAt: "desc" },
+    orderBy: [{ featured: "desc" }, { createdAt: "desc" }],
   });
 
   let serialized = items.map(serializeItem);
 
   if (search) {
     const q = String(search).toLowerCase().trim();
-    serialized = serialized.filter(
-      (it) =>
-        it.title.toLowerCase().includes(q) ||
-        it.description.toLowerCase().includes(q) ||
-        it.category.toLowerCase().includes(q) ||
-        (it.keywords as string[]).some((k) => k.toLowerCase().includes(q))
-    );
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const scored = serialized
+      .map((it) => {
+        const title = it.title.toLowerCase();
+        const desc = it.description.toLowerCase();
+        const cat = it.category.toLowerCase();
+        const kws = (it.keywords as string[]).map((k) => k.toLowerCase());
+        let score = 0;
+        if (title === q) score += 120;
+        else if (title.startsWith(q)) score += 70;
+        else if (title.includes(q)) score += 45;
+        if (kws.some((k) => k === q)) score += 50;
+        else if (kws.some((k) => k.includes(q))) score += 25;
+        if (cat.includes(q)) score += 20;
+        if (desc.includes(q)) score += 10;
+        for (const t of tokens) {
+          if (title.includes(t)) score += 15;
+          if (kws.some((k) => k.includes(t))) score += 10;
+          if (desc.includes(t)) score += 4;
+        }
+        if (score > 0 && it.featured) score += 15;
+        return { it, score };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score);
+    serialized = scored.map((x) => x.it);
+  } else if (sort === "price_asc") {
+    serialized.sort((a, b) => ((a.rates as { daily?: number })?.daily || 0) - ((b.rates as { daily?: number })?.daily || 0));
+  } else if (sort === "price_desc") {
+    serialized.sort((a, b) => ((b.rates as { daily?: number })?.daily || 0) - ((a.rates as { daily?: number })?.daily || 0));
+  } else {
+    // Recommended (featured) items first, then newest
+    serialized.sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)));
   }
 
-  res.json({ items: serialized });
+  const total = serialized.length;
+  const pageNum = page ? Math.max(1, Number(page) || 1) : 1;
+  const limitNum = limit ? Math.max(1, Math.min(100, Number(limit) || 12)) : 0;
+  const pagedItems =
+    limitNum > 0 ? serialized.slice((pageNum - 1) * limitNum, pageNum * limitNum) : serialized;
+
+  res.json({
+    items: pagedItems,
+    total,
+    page: pageNum,
+    limit: limitNum || total,
+    hasMore: limitNum > 0 ? pageNum * limitNum < total : false,
+  });
 });
+
+router.post(
+  "/bulk",
+  requireAuth,
+  requireAdminOrPerm("products-bulk-import", "items-create", "official-listing"),
+  async (req, res) => {
+    const bulkRowSchema = z.object({
+      title: z.string().min(2),
+      category: z.string().min(2),
+      description: z.string().optional().default("Verified RentZ rental equipment."),
+      dailyRate: z.number().positive(),
+      weeklyRate: z.number().positive().optional(),
+      monthlyRate: z.number().positive().optional(),
+      safetyDeposit: z.number().nonnegative().default(1000),
+      stock: z.number().int().min(1).default(1),
+      condition: z.string().optional().default("Like New"),
+      fulfillment: z.enum(["both", "pickup", "delivery"]).optional().default("both"),
+      hubNamesOrIds: z.array(z.string()).optional().default([]),
+      imageUrl: z.string().optional().default(""),
+      keywords: z.array(z.string()).optional().default([]),
+      featured: z.boolean().optional().default(false),
+    });
+
+    const { rows } = z.object({ rows: z.array(bulkRowSchema).min(1).max(200) }).parse(req.body);
+    const allHubs = await prisma.pickupHub.findMany();
+    const createdItems = [];
+
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const baseSlug = slugify(r.title) || `item-${Date.now()}-${i}`;
+      const existingSlug = await prisma.item.findUnique({ where: { slug: baseSlug } });
+      const finalSlug = existingSlug ? `${baseSlug}-${Date.now().toString().slice(-4)}-${i}` : baseSlug;
+
+      const matchedHubIds = r.hubNamesOrIds
+        .map((hRef) => {
+          const clean = hRef.trim().toLowerCase();
+          return allHubs.find(
+            (h) => h.id.toLowerCase() === clean || h.name.toLowerCase() === clean
+          )?.id;
+        })
+        .filter((id): id is string => Boolean(id));
+
+      const weekly = r.weeklyRate ?? Math.round(r.dailyRate * 5);
+      const monthly = r.monthlyRate ?? Math.round(r.dailyRate * 12);
+
+      const created = await prisma.item.create({
+        data: {
+          id: `item-bulk-${Date.now()}-${i}`,
+          slug: finalSlug,
+          title: r.title.trim(),
+          category: r.category.trim(),
+          keywords: r.keywords.slice(0, 3),
+          description: r.description.trim() || r.title.trim(),
+          images: r.imageUrl.trim() ? [r.imageUrl.trim()] : [],
+          rates: { daily: r.dailyRate, weekly, monthly },
+          safetyDeposit: r.safetyDeposit,
+          lateFeeDailyPercent: 1.5,
+          lateFeePerDay: Math.round(r.safetyDeposit * 0.015),
+          stock: r.stock,
+          condition: r.condition,
+          fulfillment: r.fulfillment,
+          hasHomeDelivery: r.fulfillment !== "pickup",
+          isOfficialFleet: req.user!.role === "admin",
+          status: req.user!.role === "admin" ? "active" : "pending_approval",
+          deliveryFeeRange: { min: 79, max: 149, defaultEstimate: 99 },
+          specifications: [],
+          idRequirements: { mandatoryIds: ["Aadhaar Card"], requireLiveSelfie: false },
+          ownerId: req.user!.id,
+          ownerLocation: req.user!.address || "Manipal",
+          ownerPhone: req.user!.phone,
+          featured: r.featured,
+          pickupHubs:
+            matchedHubIds.length > 0
+              ? { create: matchedHubIds.map((hubId) => ({ hubId })) }
+              : undefined,
+        },
+        include: { owner: true, pickupHubs: { include: { hub: true } } },
+      });
+      createdItems.push(serializeItem(created));
+    }
+
+    res.status(201).json({ count: createdItems.length, items: createdItems });
+  }
+);
 
 router.get("/:idOrSlug", async (req, res) => {
   const { idOrSlug } = req.params;
@@ -130,6 +252,18 @@ router.get("/:idOrSlug", async (req, res) => {
 
 router.post("/", requireAuth, async (req, res) => {
   const data = itemInputSchema.parse(req.body);
+  const currentOwner = await prisma.user.findUnique({ where: { id: req.user!.id } });
+  const isOfficialHubLender = currentOwner?.lenderType === "official_hub";
+  if (
+    req.user!.role !== "admin" &&
+    !isOfficialHubLender &&
+    currentOwner?.ownerKycStatus !== "APPROVED"
+  ) {
+    throw new AppError(
+      "Your lender account is pending verification. Complete eKYC approval before listing products.",
+      403
+    );
+  }
 
   const baseSlug = slugify(data.slug || data.title) || `item-${Date.now()}`;
   const slugExists = await prisma.item.findUnique({ where: { slug: baseSlug } });
@@ -161,7 +295,7 @@ router.post("/", requireAuth, async (req, res) => {
       condition: data.condition,
       fulfillment: data.fulfillment,
       hasHomeDelivery: data.hasHomeDelivery ?? data.fulfillment !== "pickup",
-      isOfficialFleet: req.user!.role === "admin" ? data.isOfficialFleet : false,
+      isOfficialFleet: req.user!.role === "admin" ? data.isOfficialFleet : isOfficialHubLender,
       status: itemStatus,
       deliveryFeeRange: data.deliveryFeeRange,
       specifications: data.specifications,
@@ -195,6 +329,21 @@ router.put("/:id", requireAuth, async (req, res) => {
   }
 
   const data = itemInputSchema.partial().parse(req.body);
+  if (
+    req.user!.role !== "admin" &&
+    (data.status === "active" || data.status === "pending_approval")
+  ) {
+    const currentOwner = await prisma.user.findUnique({ where: { id: existing.ownerId } });
+    if (
+      currentOwner?.lenderType !== "official_hub" &&
+      currentOwner?.ownerKycStatus !== "APPROVED"
+    ) {
+      throw new AppError(
+        "Your lender account is pending verification. Products cannot be activated until eKYC is approved.",
+        403
+      );
+    }
+  }
   const hubIds =
     data.pickupHubIds ??
     (data.pickupHubs ? data.pickupHubs.map((h) => h.id) : undefined);

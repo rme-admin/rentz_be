@@ -5,6 +5,7 @@ import { prisma } from "../config/prisma";
 import { requireAuth, requireRole, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeUser } from "../utils/serializers";
+import { sendRegistrationAndSetPasswordNotice } from "../services/onboarding.service";
 
 const router = Router();
 
@@ -18,16 +19,32 @@ const createUserSchema = z.object({
   status: z.enum(["Student", "Employed", "Self-Employed", "Other"]).default("Employed"),
   gender: z.enum(["Male", "Female", "Other"]).default("Other"),
   role: z.enum(["renter", "owner", "admin"]).default("renter"),
+  lenderType: z.enum(["official_hub", "external"]).optional(),
   isVerified: z.boolean().optional(),
 });
 
-router.get("/", requireAuth, requireRole("admin"), async (_req, res) => {
-  const users = await prisma.user.findMany({
-    include: { rbacRole: true },
-    orderBy: { createdAt: "desc" },
-  });
-  res.json({ users: users.map(serializeUser) });
-});
+function canViewOrHardDelete(reqUser: { role: string; rbacRole?: { permissions?: unknown } | null }): boolean {
+  if (reqUser.role === "admin") return true;
+  const perms = Array.isArray(reqUser.rbacRole?.permissions)
+    ? (reqUser.rbacRole!.permissions as string[])
+    : [];
+  return perms.includes("*") || perms.includes("users-hard-delete") || perms.includes("users-restore");
+}
+
+router.get(
+  "/",
+  requireAuth,
+  requireAdminOrPerm("users-list", "providers-list", "requests-ekyc", "requests-provider", "users-hard-delete", "users-restore"),
+  async (req, res) => {
+    const canSeeDeleted = canViewOrHardDelete(req.user!);
+    const users = await prisma.user.findMany({
+      where: canSeeDeleted ? undefined : { deletedAt: null },
+      include: { rbacRole: true },
+      orderBy: { createdAt: "desc" },
+    });
+    res.json({ users: users.map(serializeUser) });
+  }
+);
 
 router.get("/:id", requireAuth, async (req, res) => {
   const id = String(req.params.id);
@@ -35,7 +52,7 @@ router.get("/:id", requireAuth, async (req, res) => {
     throw new AppError("Not authorized", 403);
   }
   const user = await prisma.user.findUnique({ where: { id }, include: { rbacRole: true } });
-  if (!user) {
+  if (!user || (user.deletedAt && !canViewOrHardDelete(req.user!))) {
     throw new AppError("User not found", 404);
   }
   res.json({ user: serializeUser(user) });
@@ -58,6 +75,7 @@ router.post("/", requireAuth, requireAdminOrPerm("users-add", "providers-add"), 
       status: data.status,
       gender: data.gender,
       role: data.role,
+      lenderType: data.lenderType || "external",
       isEmailVerified: true,
       isActive: true,
       ownerKycStatus: isProvider
@@ -65,19 +83,17 @@ router.post("/", requireAuth, requireAdminOrPerm("users-add", "providers-add"), 
           ? "APPROVED"
           : "PENDING"
         : "NOT_APPLIED",
-      kycDocuments: isProvider
-        ? [
-            {
-              idType: "Aadhaar Card",
-              idNumber: "9988 7766 5544",
-              documentUrl:
-                "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=60",
-              submittedAt: new Date().toISOString(),
-            },
-          ]
-        : [],
+      kycDocuments: [],
     },
   });
+
+  sendRegistrationAndSetPasswordNotice({
+    userId: user.id,
+    email: user.email,
+    phone: user.phone,
+    firstName: user.firstName,
+    originHeader: req.headers.origin,
+  }).catch(() => {});
 
   res.status(201).json({ user: serializeUser(user) });
 });
@@ -88,7 +104,16 @@ router.put("/:id", requireAuth, async (req, res) => {
     throw new AppError("Not authorized", 403);
   }
 
-  const data = createUserSchema.partial().parse(req.body);
+  const data = createUserSchema
+    .partial()
+    .extend({
+      serviceLocation: z.string().nullable().optional(),
+      serviceLat: z.number().nullable().optional(),
+      serviceLng: z.number().nullable().optional(),
+      serviceRadiusKm: z.number().min(1).max(500).nullable().optional(),
+      linkedHubId: z.string().nullable().optional(),
+    })
+    .parse(req.body);
   const canUpdateEmail =
     req.user!.role === "admin" || req.user!.email.endsWith("@phone.rentz.local");
   const updated = await prisma.user.update({
@@ -104,17 +129,75 @@ router.put("/:id", requireAuth, async (req, res) => {
       ...(data.address !== undefined && { address: data.address }),
       ...(data.status !== undefined && { status: data.status }),
       ...(data.gender !== undefined && { gender: data.gender }),
+      ...(data.serviceLocation !== undefined && { serviceLocation: data.serviceLocation }),
+      ...(data.serviceLat !== undefined && { serviceLat: data.serviceLat }),
+      ...(data.serviceLng !== undefined && { serviceLng: data.serviceLng }),
+      ...(data.serviceRadiusKm !== undefined && { serviceRadiusKm: data.serviceRadiusKm }),
+      ...(data.linkedHubId !== undefined && { linkedHubId: data.linkedHubId }),
+      ...(req.user!.role === "admin" && data.lenderType !== undefined && { lenderType: data.lenderType }),
       ...(req.user!.role === "admin" && data.role !== undefined && { role: data.role }),
     },
+    include: { rbacRole: true },
   });
 
   res.json({ user: serializeUser(updated) });
 });
 
-router.delete("/:id", requireAuth, requireAdminOrPerm("users-delete"), async (req, res) => {
+router.delete("/:id", requireAuth, requireAdminOrPerm("users-delete", "users-hard-delete"), async (req, res) => {
   const id = String(req.params.id);
-  await prisma.user.delete({ where: { id } });
-  res.json({ success: true });
+  if (id === req.user!.id) {
+    throw new AppError("You cannot delete your own account.", 400);
+  }
+  const isHard = req.query.hard === "true";
+  const target = await prisma.user.findUnique({ where: { id } });
+  if (!target) {
+    throw new AppError("User not found", 404);
+  }
+
+  if (isHard) {
+    const perms = Array.isArray((req.user as { rbacRole?: { permissions?: unknown } | null }).rbacRole?.permissions)
+      ? ((req.user as { rbacRole?: { permissions?: unknown } | null }).rbacRole!.permissions as string[])
+      : [];
+    const allowedHard =
+      req.user!.role === "admin" || perms.includes("*") || perms.includes("users-hard-delete");
+    if (!allowedHard) {
+      throw new AppError("Only Admin or authorized staff can perform permanent hard deletion.", 403);
+    }
+    await prisma.user.delete({ where: { id } });
+    res.json({ success: true, mode: "hard" });
+    return;
+  }
+
+  const [, updated] = await prisma.$transaction([
+    prisma.session.updateMany({
+      where: { userId: id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    }),
+    prisma.user.update({
+      where: { id },
+      data: {
+        deletedAt: new Date(),
+        deletedBy: req.user!.id,
+        isActive: false,
+      },
+      include: { rbacRole: true },
+    }),
+  ]);
+  res.json({ success: true, mode: "soft", user: serializeUser(updated) });
+});
+
+router.post("/:id/restore", requireAuth, requireAdminOrPerm("users-restore", "users-hard-delete"), async (req, res) => {
+  const id = String(req.params.id);
+  const updated = await prisma.user.update({
+    where: { id },
+    data: {
+      deletedAt: null,
+      deletedBy: null,
+      isActive: true,
+    },
+    include: { rbacRole: true },
+  });
+  res.json({ user: serializeUser(updated) });
 });
 
 router.patch("/:id/toggle-active", requireAuth, requireAdminOrPerm("users-status", "providers-status"), async (req, res) => {
@@ -216,7 +299,7 @@ router.post("/:id/request-deletion", requireAuth, async (req, res) => {
 });
 
 router.post("/kyc/submit", requireAuth, async (req, res) => {
-  const { documents } = z
+  const { documents, customSubmissions } = z
     .object({
       documents: z.array(
         z.object({
@@ -224,8 +307,10 @@ router.post("/kyc/submit", requireAuth, async (req, res) => {
           idNumber: z.string(),
           documentUrl: z.string(),
           submittedAt: z.string().optional(),
+          fields: z.record(z.string(), z.string()).optional(),
         })
       ),
+      customSubmissions: z.record(z.string(), z.unknown()).optional(),
     })
     .parse(req.body);
 
@@ -234,20 +319,45 @@ router.post("/kyc/submit", requireAuth, async (req, res) => {
     submittedAt: d.submittedAt || new Date().toISOString(),
   }));
 
-  const updated = await prisma.user.update({
-    where: { id: req.user!.id },
-    data: {
-      ownerKycStatus: "PENDING",
-      kycDocuments: stampedDocs,
-    },
-  });
+  const existingUser = await prisma.user.findUnique({ where: { id: req.user!.id } });
+  const existingEkyc = (existingUser?.ekycData as Record<string, unknown> | null) || {};
+
+  const [, updated] = await prisma.$transaction([
+    prisma.item.updateMany({
+      where: {
+        ownerId: req.user!.id,
+        status: { in: ["active", "pending_approval"] },
+      },
+      data: { status: "inactive" },
+    }),
+    prisma.user.update({
+      where: { id: req.user!.id },
+      data: {
+        ownerKycStatus: "PENDING",
+        kycDocuments: stampedDocs,
+        ekycData: {
+          ...existingEkyc,
+          ...(customSubmissions ? { lenderKycSubmissions: customSubmissions } : {}),
+          lenderKycSubmittedAt: new Date().toISOString(),
+        } as import("../../generated/prisma/client").Prisma.InputJsonValue,
+      },
+      include: { rbacRole: true },
+    }),
+  ]);
 
   res.json({ user: serializeUser(updated) });
 });
 
 router.patch("/:id/kyc/review", requireAuth, requireAdminOrPerm("requests-provider-action"), async (req, res) => {
   const id = String(req.params.id);
-  const { status } = z.object({ status: z.enum(["APPROVED", "REJECTED"]) }).parse(req.body);
+  const { status, reason, videoCallLink, criteriaChecks } = z
+    .object({
+      status: z.enum(["APPROVED", "REJECTED"]),
+      reason: z.string().optional(),
+      videoCallLink: z.string().optional(),
+      criteriaChecks: z.array(z.record(z.string(), z.unknown())).optional(),
+    })
+    .parse(req.body);
 
   const existing = await prisma.user.findUnique({ where: { id } });
   if (!existing) {
@@ -270,6 +380,9 @@ router.patch("/:id/kyc/review", requireAuth, requireAdminOrPerm("requests-provid
     {
       round: prevOwnerHistory.length + 1,
       status,
+      reason: reason || undefined,
+      videoCallLink: videoCallLink || undefined,
+      criteriaChecks: criteriaChecks || undefined,
       reviewedById: req.user!.id,
       reviewedByName,
       reviewedByEmail: req.user!.email,
@@ -278,17 +391,29 @@ router.patch("/:id/kyc/review", requireAuth, requireAdminOrPerm("requests-provid
     },
   ];
 
-  const updated = await prisma.user.update({
-    where: { id },
-    data: {
-      ownerKycStatus: status,
-      role: status === "APPROVED" ? "owner" : existing.role,
-      ekycData: {
-        ...existingEkyc,
-        ownerKycReviewHistory: nextOwnerHistory,
-      } as import("../../generated/prisma/client").Prisma.InputJsonValue,
-    },
-    include: { rbacRole: true },
+  const updated = await prisma.$transaction(async (tx) => {
+    if (status === "REJECTED") {
+      await tx.item.updateMany({
+        where: {
+          ownerId: id,
+          status: { in: ["active", "pending_approval"] },
+        },
+        data: { status: "inactive" },
+      });
+    }
+    return tx.user.update({
+      where: { id },
+      data: {
+        ownerKycStatus: status,
+        role: status === "APPROVED" ? "owner" : existing.role,
+        ekycData: {
+          ...existingEkyc,
+          ownerKycReviewHistory: nextOwnerHistory,
+          ...(videoCallLink ? { lenderVideoCallLink: videoCallLink } : {}),
+        } as import("../../generated/prisma/client").Prisma.InputJsonValue,
+      },
+      include: { rbacRole: true },
+    });
   });
 
   res.json({ user: serializeUser(updated) });

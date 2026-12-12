@@ -4,7 +4,11 @@ import { prisma } from "../config/prisma";
 import { requireAuth, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeUser } from "../utils/serializers";
-import { renderRentzEmailHtml, sendEmail } from "../services/email.service";
+import {
+  renderRentzEmailHtml,
+  sendEmail,
+  sendVerificationMeetingInviteEmail,
+} from "../services/email.service";
 import {
   calculateAgeFromDob,
   fetchCashfreeDigiLockerAadhaar,
@@ -20,20 +24,25 @@ router.post("/manual/submit", requireAuth, async (req, res) => {
   const data = z
     .object({
       verifiedName: z.string().min(2),
-      dob: z.string().min(4),
-      aadhaarNumber: z.string().regex(/^\d{12}$/, "Enter valid 12-digit Aadhaar number"),
-      aadhaarDocUrl: z.string().min(1, "Aadhaar PDF/image is required"),
+      dob: z.string().optional().default(""),
+      aadhaarNumber: z
+        .string()
+        .regex(/^\d{12}$/, "Enter valid 12-digit Aadhaar number")
+        .optional()
+        .or(z.literal("")),
+      aadhaarDocUrl: z.string().optional().default(""),
       panNumber: z
         .string()
         .regex(/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/, "Invalid PAN format")
         .optional()
         .or(z.literal("")),
       panDocUrl: z.string().optional().default(""),
+      customSubmissions: z.record(z.string(), z.unknown()).optional(),
     })
     .parse(req.body);
 
-  const age = calculateAgeFromDob(data.dob);
-  if (age < 14) {
+  const age = data.dob ? calculateAgeFromDob(data.dob) : 0;
+  if (data.dob && age < 14) {
     throw new AppError("You must be at least 14 years old to complete eKYC.", 400);
   }
   const existing = (req.user!.ekycData as Record<string, unknown> | null) || {};
@@ -45,14 +54,15 @@ router.post("/manual/submit", requireAuth, async (req, res) => {
     verificationMode: "manual",
     digilockerVerified: false,
     verifiedName: data.verifiedName.trim(),
-    dob: data.dob,
-    age,
-    aadhaarNumber: data.aadhaarNumber.trim(),
-    aadhaarLast4: data.aadhaarNumber.slice(-4),
-    aadhaarDocUrl: data.aadhaarDocUrl,
-    documentUrl: data.aadhaarDocUrl,
+    dob: data.dob || undefined,
+    age: age || undefined,
+    aadhaarNumber: data.aadhaarNumber ? data.aadhaarNumber.trim() : undefined,
+    aadhaarLast4: data.aadhaarNumber ? data.aadhaarNumber.slice(-4) : undefined,
+    aadhaarDocUrl: data.aadhaarDocUrl || undefined,
+    documentUrl: data.aadhaarDocUrl || undefined,
     panNumber: cleanPan || undefined,
     panDocUrl: data.panDocUrl || undefined,
+    customSubmissions: data.customSubmissions ?? existing.customSubmissions,
     panVerified: false,
     bankVerified: Boolean(existing.bankVerified),
     submittedAt: new Date().toISOString(),
@@ -73,18 +83,23 @@ router.post("/manual/submit", requireAuth, async (req, res) => {
         status: "PENDING_MANUAL_REVIEW",
         verificationMode: "manual",
         verifiedName: data.verifiedName.trim(),
-        dob: data.dob,
-        age,
-        aadhaarNumber: data.aadhaarNumber.trim(),
-        aadhaarLast4: data.aadhaarNumber.slice(-4),
-        aadhaarDocUrl: data.aadhaarDocUrl,
+        dob: data.dob || null,
+        age: age || null,
+        aadhaarNumber: data.aadhaarNumber ? data.aadhaarNumber.trim() : null,
+        aadhaarLast4: data.aadhaarNumber ? data.aadhaarNumber.slice(-4) : null,
+        aadhaarDocUrl: data.aadhaarDocUrl || null,
         panNumber: cleanPan || null,
         panDocUrl: data.panDocUrl || null,
+        customSubmissions: data.customSubmissions
+          ? (data.customSubmissions as import("../../generated/prisma/client").Prisma.InputJsonValue)
+          : undefined,
       },
     }),
     prisma.user.update({
       where: { id: req.user!.id },
-      data: { ekycData },
+      data: {
+        ekycData: ekycData as import("../../generated/prisma/client").Prisma.InputJsonValue,
+      },
       include: { rbacRole: true },
     }),
   ]);
@@ -120,7 +135,9 @@ router.post("/manual/resubmit-info", requireAuth, async (req, res) => {
     }),
     prisma.user.update({
       where: { id: req.user!.id },
-      data: { ekycData },
+      data: {
+        ekycData: ekycData as import("../../generated/prisma/client").Prisma.InputJsonValue,
+      },
       include: { rbacRole: true },
     }),
   ]);
@@ -141,7 +158,9 @@ router.patch("/manual/:userId/review", requireAuth, requireAdminOrPerm("users-ek
       aadhaarSnapshotUrl: z.string().optional().default(""),
       panDocVerified: z.boolean().default(false),
       panSnapshotUrl: z.string().optional().default(""),
+      profilePhotoUrl: z.string().optional().default(""),
       notes: z.string().optional().default(""),
+      videoCallLink: z.string().optional().default(""),
       needInfoType: z.enum(["file", "text"]).optional().default("text"),
       needInfoPrompt: z.string().optional().default(""),
       rejectionReason: z.string().optional().default(""),
@@ -209,6 +228,7 @@ router.patch("/manual/:userId/review", requireAuth, requireAdminOrPerm("users-ek
     panDocVerified: data.panDocVerified,
     panSnapshotUrl: data.panSnapshotUrl,
     notes: data.notes,
+    videoCallLink: data.videoCallLink || undefined,
     criteriaResults: data.criteriaResults,
     reviewedBy: req.user!.email,
     reviewedById: req.user!.id,
@@ -228,6 +248,7 @@ router.patch("/manual/:userId/review", requireAuth, requireAdminOrPerm("users-ek
     age: effectiveAge,
     panVerified:
       data.decision === "VERIFIED" && Boolean(existing.panNumber) && data.panDocVerified,
+    photoUrl: data.profilePhotoUrl || (existing.photoUrl as string | undefined),
     verifiedAt:
       data.decision === "VERIFIED"
         ? now.toISOString()
@@ -254,6 +275,7 @@ router.patch("/manual/:userId/review", requireAuth, requireAdminOrPerm("users-ek
         panVerified:
           data.decision === "VERIFIED" && Boolean(existing.panNumber) && data.panDocVerified,
         manualReview,
+        ...(data.profilePhotoUrl ? { photoUrl: data.profilePhotoUrl } : {}),
         needInfoType: data.decision === "NEED_INFO" ? data.needInfoType : null,
         needInfoPrompt: data.decision === "NEED_INFO" ? data.needInfoPrompt : null,
         rejectionReason: data.decision === "REJECTED" ? data.rejectionReason : null,
@@ -263,7 +285,10 @@ router.patch("/manual/:userId/review", requireAuth, requireAdminOrPerm("users-ek
     }),
     prisma.user.update({
       where: { id: userId },
-      data: { ekycData },
+      data: {
+        ekycData,
+        ...(data.profilePhotoUrl ? { profilePhotoUrl: data.profilePhotoUrl } : {}),
+      },
       include: { rbacRole: true },
     }),
   ]);
@@ -358,7 +383,9 @@ router.post("/digilocker/complete", requireAuth, async (req, res) => {
     }),
     prisma.user.update({
       where: { id: req.user!.id },
-      data: { ekycData },
+      data: {
+        ekycData: ekycData as import("../../generated/prisma/client").Prisma.InputJsonValue,
+      },
       include: { rbacRole: true },
     }),
   ]);
@@ -411,7 +438,9 @@ router.post("/pan/verify", requireAuth, async (req, res) => {
     }),
     prisma.user.update({
       where: { id: req.user!.id },
-      data: { ekycData },
+      data: {
+        ekycData: ekycData as import("../../generated/prisma/client").Prisma.InputJsonValue,
+      },
       include: { rbacRole: true },
     }),
   ]);
@@ -458,5 +487,104 @@ router.post("/bank/verify", requireAuth, async (req, res) => {
 
   res.json({ user: serializeUser(updated) });
 });
+
+router.post(
+  "/send-meeting-invite",
+  requireAuth,
+  requireAdminOrPerm(
+    "users-ekyc",
+    "users-ekyc-review",
+    "requests-provider",
+    "requests-provider-action",
+    "orders-verifications"
+  ),
+  async (req, res) => {
+    const data = z
+      .object({
+        userId: z.string().min(1),
+        targetType: z.enum(["customer", "lender", "order"]).default("customer"),
+        requestId: z.string().optional(),
+        meetingLink: z.string().url("Please enter a valid meeting URL (e.g. https://meet.google.com/...)"),
+        timing: z.string().min(2, "Please specify the scheduled date and time."),
+        documentsNeeded: z.string().min(2, "Please list the documents required for verification."),
+        instructions: z.string().min(2, "Please provide instructions for the verification call."),
+      })
+      .parse(req.body);
+
+    const user = await prisma.user.findUnique({ where: { id: data.userId } });
+    if (!user) {
+      throw new AppError("User not found.", 404);
+    }
+
+    const existingEkyc = (user.ekycData as Record<string, unknown> | null) || {};
+    const nextEkycData = {
+      ...existingEkyc,
+      ...(data.targetType === "lender"
+        ? {
+            lenderVideoCallLink: data.meetingLink.trim(),
+            lenderMeetingTiming: data.timing.trim(),
+            lenderMeetingInvitedAt: new Date().toISOString(),
+          }
+        : {
+            videoCallLink: data.meetingLink.trim(),
+            meetingTiming: data.timing.trim(),
+            meetingInvitedAt: new Date().toISOString(),
+          }),
+    };
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { ekycData: nextEkycData },
+    });
+
+    if (data.targetType === "order" && data.requestId) {
+      const rental = await prisma.rentalRequest.findUnique({
+        where: { id: data.requestId },
+      });
+      if (rental) {
+        const rev = (rental.adminKycReview as Record<string, unknown> | null) || {};
+        await prisma.rentalRequest.update({
+          where: { id: rental.id },
+          data: {
+            adminKycReview: {
+              ...rev,
+              videoCallLink: data.meetingLink.trim(),
+            },
+          },
+        });
+      }
+    }
+
+    const kycTypeLabel =
+      data.targetType === "lender"
+        ? "Lender Partner eKYC"
+        : data.targetType === "order"
+        ? `Order Verification (${data.requestId || "Rental"})`
+        : "Customer Account eKYC";
+
+    const recipientName = `${user.firstName} ${user.lastName}`.trim() || "User";
+    const emailRes = await sendVerificationMeetingInviteEmail({
+      to: user.email,
+      recipientName,
+      kycTypeLabel,
+      meetingLink: data.meetingLink.trim(),
+      timing: data.timing.trim(),
+      documentsNeeded: data.documentsNeeded.trim(),
+      instructions: data.instructions.trim(),
+    });
+
+    if (!emailRes.sent) {
+      throw new AppError(
+        emailRes.reason || "Meeting link saved, but failed to send invitation email. Check Zoho SMTP settings.",
+        500
+      );
+    }
+
+    res.json({
+      ok: true,
+      message: `Meeting invitation sent to ${user.email}.`,
+    });
+  }
+);
 
 export default router;

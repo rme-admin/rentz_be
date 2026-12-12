@@ -182,6 +182,62 @@ router.post("/", requireAuth, async (req, res) => {
   const requestId = `RZ-2026-${randomNum}`;
   const itemSnapshot = serializeItem(item);
 
+  const rulesRow = await prisma.platformConfig.findUnique({
+    where: { key: "customer_verification_rules" },
+  });
+  const rules = (rulesRow?.value as {
+    enabled?: boolean;
+    requireForAll?: boolean;
+    minItemValue?: number;
+    minDailyRate?: number;
+    requireForLowRatingBelow?: number;
+    requireForOverdueOrRejectedHistory?: boolean;
+    requireForUnverifiedEkyc?: boolean;
+  } | null) || {
+    enabled: true,
+    requireForAll: false,
+    minItemValue: 5000,
+    minDailyRate: 0,
+    requireForLowRatingBelow: 4.0,
+    requireForOverdueOrRejectedHistory: true,
+    requireForUnverifiedEkyc: true,
+  };
+
+  let needsCustomerVerification = false;
+  if (rules.enabled !== false) {
+    if (rules.requireForAll) {
+      needsCustomerVerification = true;
+    } else {
+      if ((rules.minItemValue ?? 0) > 0 && safetyDeposit >= (rules.minItemValue ?? 0)) {
+        needsCustomerVerification = true;
+      }
+      if ((rules.minDailyRate ?? 0) > 0 && (rates.daily ?? 0) >= (rules.minDailyRate ?? 0)) {
+        needsCustomerVerification = true;
+      }
+      if (
+        (rules.requireForLowRatingBelow ?? 0) > 0 &&
+        (req.user!.rating ?? 4.8) < (rules.requireForLowRatingBelow ?? 0)
+      ) {
+        needsCustomerVerification = true;
+      }
+      if (rules.requireForUnverifiedEkyc && !ekyc.digilockerVerified && ekyc.status !== "VERIFIED") {
+        needsCustomerVerification = true;
+      }
+      if (!needsCustomerVerification && rules.requireForOverdueOrRejectedHistory) {
+        const badHistory = await prisma.rentalRequest.findFirst({
+          where: {
+            renterId: req.user!.id,
+            status: { in: ["OVERDUE", "REJECTED"] },
+          },
+          select: { id: true },
+        });
+        if (badHistory) needsCustomerVerification = true;
+      }
+    }
+  }
+
+  const initialStatus = needsCustomerVerification ? "PENDING_ADMIN_KYC" : "PENDING_APPROVAL";
+
   const created = await prisma.rentalRequest.create({
     data: {
       id: requestId,
@@ -210,15 +266,16 @@ router.post("/", requireAuth, async (req, res) => {
         refundAmount: safetyDeposit,
         lateInterestRateDisplay: `${item.lateFeeDailyPercent}% / day (₹${item.lateFeePerDay}/day)`,
       },
-      status: "PENDING_ADMIN_KYC",
+      status: initialStatus,
       adminKycReview: {
-        status: "PENDING",
-        isNameMatched: false,
-        isPhotoMatched: false,
-        isDobMatched: false,
+        status: needsCustomerVerification ? "PENDING" : "AUTO_CLEARED",
+        isNameMatched: !needsCustomerVerification,
+        isPhotoMatched: !needsCustomerVerification,
+        isDobMatched: !needsCustomerVerification,
         videoCallRequired: isHighValue,
         videoCallCompleted: false,
-        notes: "",
+        videoCallLink: "",
+        notes: needsCustomerVerification ? "" : "Auto-cleared by Customer Verification rules.",
       },
       agreement: {
         agreementId: `AGR-${randomNum}`,
@@ -243,13 +300,21 @@ router.post("/", requireAuth, async (req, res) => {
     where: { userId: req.user!.id, itemId: item.id },
   });
 
+  // Remove any saved draft order for this item now that booking is submitted
+  await prisma.draftOrder.deleteMany({
+    where: { userId: req.user!.id, itemId: item.id },
+  });
+
   sendRentalStatusEmail({
     to: req.user!.email,
     renterName: `${req.user!.firstName} ${req.user!.lastName}`,
     requestId: created.id,
     itemTitle: `${item.title} (Qty: ${data.quantity})`,
-    status: "PENDING_ADMIN_KYC",
-    note: "Your rental request has been submitted and is awaiting RentZ eKYC verification.",
+    status: initialStatus,
+    note:
+      initialStatus === "PENDING_ADMIN_KYC"
+        ? "Your rental request has been submitted and is awaiting RentZ Customer Verification."
+        : "Your rental request has been submitted and forwarded to the lender for approval.",
   }).catch(() => {});
 
   res.status(201).json({ request: serializeRentalRequest(created) });
@@ -265,6 +330,7 @@ router.patch("/:id/admin-kyc", requireAuth, requireAdminOrPerm("requests-ekyc-ac
       isDobMatched: z.boolean().default(false),
       videoCallRequired: z.boolean().default(false),
       videoCallCompleted: z.boolean().default(false),
+      videoCallLink: z.string().optional().default(""),
       notes: z.string().default(""),
       rejectionReason: z.string().optional(),
     })
@@ -323,6 +389,7 @@ router.patch("/:id/admin-kyc", requireAuth, requireAdminOrPerm("requests-ekyc-ac
         isDobMatched: body.isDobMatched,
         videoCallRequired: body.videoCallRequired,
         videoCallCompleted: body.videoCallCompleted,
+        videoCallLink: body.videoCallLink,
         notes: body.notes,
         reviewedBy: reviewedByName,
         reviewedById: req.user!.id,
@@ -700,7 +767,17 @@ router.post("/:id/extend", requireAuth, requireAdminOrPerm("orders-extend"), asy
         lateDays: 0,
         extraDaysRent: 0,
         latePenalty: 0,
-        refundAmount: Math.max(0, financials.safetyDeposit - baseRental),
+        refundAmount: Math.max(
+          0,
+          (financials.safetyDeposit || 0) -
+            Math.max(
+              0,
+              baseRental +
+                (financials.deliveryFee || 0) +
+                (financials.safetyDeposit || 0) -
+                (financials.totalAdvancePaid || 0)
+            )
+        ),
       },
     },
     include: { renter: true },
@@ -742,11 +819,15 @@ router.post("/:id/approve-return", requireAuth, async (req, res) => {
   const existingReturn = (existing.returnDetails as Record<string, unknown> | null) || {};
   const returnDeliveryFee = Number(existingReturn.returnDeliveryFee || 0);
   const baseRental = financials.baseRental || 0;
+  const deliveryFee = financials.deliveryFee || 0;
+  const safetyDeposit = financials.safetyDeposit || 0;
+  const totalAdvancePaid = financials.totalAdvancePaid || 0;
   const latePenalty = financials.latePenalty || 0;
-  // Rent, late penalty, damage deduction, and home-pickup return fee are all deducted from the advance safety deposit
-  const totalDeductions = baseRental + latePenalty + damageDeduction + returnDeliveryFee;
-  const remainingDepositRefund = Math.max(0, financials.safetyDeposit - totalDeductions);
-  const balanceDue = Math.max(0, totalDeductions - financials.safetyDeposit);
+  // Base rental & initial delivery are paid in totalAdvancePaid; deduct only unpaid extension delta, late penalty, damage, and return pickup fee from deposit
+  const unpaidRentalDelta = Math.max(0, baseRental + deliveryFee + safetyDeposit - totalAdvancePaid);
+  const totalDeductions = unpaidRentalDelta + latePenalty + damageDeduction + returnDeliveryFee;
+  const remainingDepositRefund = Math.max(0, safetyDeposit - totalDeductions);
+  const balanceDue = Math.max(0, totalDeductions - safetyDeposit);
 
   const updated = await prisma.$transaction(async (tx) => {
     await tx.item.update({
@@ -819,9 +900,16 @@ router.post("/:id/simulate-extra-days", requireAuth, async (req, res) => {
   const dailyRate = itemSnapshot.rates.daily;
   const extraDaysRent = lateDays * dailyRate * (existing.quantity || 1);
   const latePenalty = Math.round(lateDays * dailyRate * multiplier * (existing.quantity || 1));
-  const totalCharges = (financials.baseRental || 0) + latePenalty;
-  const refundAmount = Math.max(0, financials.safetyDeposit - totalCharges);
-  const balanceDue = Math.max(0, totalCharges - financials.safetyDeposit);
+  const unpaidRentalDelta = Math.max(
+    0,
+    (financials.baseRental || 0) +
+      (financials.deliveryFee || 0) +
+      (financials.safetyDeposit || 0) -
+      (financials.totalAdvancePaid || 0)
+  );
+  const totalCharges = unpaidRentalDelta + latePenalty;
+  const refundAmount = Math.max(0, (financials.safetyDeposit || 0) - totalCharges);
+  const balanceDue = Math.max(0, totalCharges - (financials.safetyDeposit || 0));
 
   const updatedStatus =
     existing.status === "ACTIVE" || existing.status === "OVERDUE"

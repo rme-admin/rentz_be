@@ -5,6 +5,7 @@ import { prisma } from "../config/prisma";
 import { requireAuth, requireRole } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeUser } from "../utils/serializers";
+import { sendRegistrationAndSetPasswordNotice } from "../services/onboarding.service";
 
 const router = Router();
 
@@ -13,21 +14,30 @@ const DEFAULT_PERMISSIONS = [
   { key: "dashboard", label: "Dashboard Overview (View)", pageKey: "dashboard", apiPattern: "/api/rentals" },
   { key: "users-list", label: "Renters Directory (View)", pageKey: "users-list", apiPattern: "/api/users" },
   { key: "users-add", label: "Add New Renter", pageKey: "users-add", apiPattern: "/api/users" },
+  { key: "users-ekyc-setup", label: "eKYC Setup (Customer)", pageKey: "users-ekyc-setup", apiPattern: "/api/config" },
   { key: "providers-list", label: "Lenders Directory (View)", pageKey: "providers-list", apiPattern: "/api/users" },
   { key: "providers-add", label: "Add New Lender", pageKey: "providers-add", apiPattern: "/api/users" },
+  { key: "lenders-ekyc-setup", label: "eKYC Setup (Lender)", pageKey: "lenders-ekyc-setup", apiPattern: "/api/config" },
   { key: "official-listing", label: "Product Listing: Official Listing (View/Add)", pageKey: "official-listing", apiPattern: "/api/items" },
+  { key: "products-bulk-import", label: "Product Listing: Bulk Excel/CSV Import", pageKey: "official-listing", apiPattern: "/api/items" },
   { key: "lender-listings", label: "Product Listing: Lender Listings (View)", pageKey: "lender-listings", apiPattern: "/api/items" },
   { key: "orders", label: "Orders, Agreements & Returns (View)", pageKey: "orders", apiPattern: "/api/rentals" },
-  { key: "requests-ekyc", label: "Rental 2nd-Level eKYC Queue (View)", pageKey: "requests-ekyc", apiPattern: "/api/rentals" },
-  { key: "requests-provider", label: "Lender Registration KYC (View)", pageKey: "requests-provider", apiPattern: "/api/users" },
+  { key: "orders-verifications", label: "Orders: Customer Verifications & Rules", pageKey: "orders-verifications", apiPattern: "/api/rentals" },
+  { key: "requests-ekyc", label: "Account eKYC Verification Queue (View)", pageKey: "requests-ekyc", apiPattern: "/api/ekyc" },
+  { key: "requests-provider", label: "Lender eKYC Queue (View)", pageKey: "requests-provider", apiPattern: "/api/users" },
   { key: "requests-listing", label: "Product Listing: Listing Approvals (View)", pageKey: "requests-listing", apiPattern: "/api/items" },
   { key: "master-hubs", label: "RentZ Hubs (View)", pageKey: "master-hubs", apiPattern: "/api/hubs" },
   { key: "master-categories", label: "Product Categories (View)", pageKey: "master-categories", apiPattern: "/api/categories" },
   { key: "master-docs", label: "Identity Doc Types (View)", pageKey: "master-docs", apiPattern: "/api/config" },
+  { key: "master-agreement", label: "Legal Agreement Template (View/Edit)", pageKey: "master-agreement", apiPattern: "/api/config" },
   { key: "master-fees", label: "Fees & Commission (View)", pageKey: "master-fees", apiPattern: "/api/config" },
   { key: "master-razorpay", label: "Razorpay Payment Setup (View)", pageKey: "master-razorpay", apiPattern: "/api/config" },
   { key: "master-cashfree", label: "Cashfree eKYC & Age Rules (View)", pageKey: "master-cashfree", apiPattern: "/api/config" },
   { key: "master-smtp", label: "Zoho Mail & SMTP Setup (View)", pageKey: "master-smtp", apiPattern: "/api/config" },
+  { key: "master-sms", label: "SMS Gateway Setup (View/Edit)", pageKey: "master-sms", apiPattern: "/api/config" },
+  { key: "master-maps", label: "Google Maps Setup (View/Edit)", pageKey: "master-maps", apiPattern: "/api/config" },
+  { key: "master-google-auth", label: "Google Sign-In OAuth Setup (View/Edit)", pageKey: "master-google-auth", apiPattern: "/api/config" },
+  { key: "templates-letterhead", label: "Templates: Official Letterhead Builder & Print", pageKey: "templates-letterhead", apiPattern: "/api/letterhead" },
   { key: "master-pages", label: "Website Pages Content (View)", pageKey: "master-pages", apiPattern: "/api/config" },
   { key: "master-faq", label: "Help & FAQs (View)", pageKey: "master-faq", apiPattern: "/api/config" },
   { key: "master-contact", label: "Contact Us & Enquiries (View)", pageKey: "master-contact", apiPattern: "/api/enquiries" },
@@ -37,7 +47,9 @@ const DEFAULT_PERMISSIONS = [
 
   // Granular Action Permissions (Status Changes, Editing, Approvals, Deletion)
   { key: "users-status", label: "Action: Enable/Disable Renter & Request Re-KYC", pageKey: "users-list", apiPattern: "/api/users" },
-  { key: "users-delete", label: "Action: Delete Renter Account", pageKey: "users-list", apiPattern: "/api/users" },
+  { key: "users-delete", label: "Action: Soft Delete User Account", pageKey: "users-list", apiPattern: "/api/users" },
+  { key: "users-restore", label: "Action: Restore Soft-Deleted Users", pageKey: "users-list", apiPattern: "/api/users" },
+  { key: "users-hard-delete", label: "Action: Hard Delete & View Soft-Deleted Users", pageKey: "users-list", apiPattern: "/api/users" },
   { key: "users-ekyc-action", label: "Action: Review Manual Account eKYC", pageKey: "requests-ekyc", apiPattern: "/api/ekyc" },
   { key: "providers-status", label: "Action: Enable/Disable Lender Account", pageKey: "providers-list", apiPattern: "/api/users" },
   { key: "items-create", label: "Action: Add Official Fleet Item", pageKey: "official-listing", apiPattern: "/api/items" },
@@ -200,6 +212,14 @@ router.post("/employees", requireAuth, requireRole("admin"), async (req, res) =>
     include: { rbacRole: true },
   });
 
+  sendRegistrationAndSetPasswordNotice({
+    userId: created.id,
+    email: created.email,
+    phone: created.phone,
+    firstName: created.firstName,
+    originHeader: req.headers.origin,
+  }).catch(() => {});
+
   res.status(201).json({ employee: serializeUser(created) });
 });
 
@@ -259,6 +279,84 @@ router.delete("/employees/:id", requireAuth, requireRole("admin"), async (req, r
   }
   await prisma.user.delete({ where: { id } });
   res.json({ success: true });
+});
+
+router.post("/permissions/bulk", requireAuth, requireRole("admin"), async (req, res) => {
+  const { rows } = z
+    .object({
+      rows: z
+        .array(
+          z.object({
+            key: z.string().min(2),
+            label: z.string().min(2),
+            pageKey: z.string().optional().nullable(),
+            apiPattern: z.string().optional().nullable(),
+          })
+        )
+        .min(1)
+        .max(500),
+    })
+    .parse(req.body);
+
+  let upserted = 0;
+  for (const r of rows) {
+    await prisma.rbacPermission.upsert({
+      where: { key: r.key.trim() },
+      update: {
+        label: r.label.trim(),
+        pageKey: r.pageKey || null,
+        apiPattern: r.apiPattern || null,
+      },
+      create: {
+        key: r.key.trim(),
+        label: r.label.trim(),
+        pageKey: r.pageKey || null,
+        apiPattern: r.apiPattern || null,
+      },
+    });
+    upserted += 1;
+  }
+  const permissions = await prisma.rbacPermission.findMany({ orderBy: { createdAt: "asc" } });
+  res.status(201).json({ count: upserted, permissions });
+});
+
+router.post("/roles/bulk", requireAuth, requireRole("admin"), async (req, res) => {
+  const { rows } = z
+    .object({
+      rows: z
+        .array(
+          z.object({
+            name: z.string().min(2),
+            description: z.string().optional().nullable(),
+            permissions: z.array(z.string()).default([]),
+          })
+        )
+        .min(1)
+        .max(200),
+    })
+    .parse(req.body);
+
+  let upserted = 0;
+  for (const r of rows) {
+    await prisma.rbacRole.upsert({
+      where: { name: r.name.trim() },
+      update: {
+        description: r.description || null,
+        permissions: r.permissions,
+      },
+      create: {
+        name: r.name.trim(),
+        description: r.description || null,
+        permissions: r.permissions,
+      },
+    });
+    upserted += 1;
+  }
+  const roles = await prisma.rbacRole.findMany({
+    include: { _count: { select: { users: true } } },
+    orderBy: { createdAt: "asc" },
+  });
+  res.status(201).json({ count: upserted, roles });
 });
 
 export default router;

@@ -5,7 +5,7 @@ import helmet from "helmet";
 import morgan from "morgan";
 import { env } from "./config/env";
 import { errorHandler } from "./middleware/errorHandler";
-import { restorePublicFiles } from "./services/objectStore";
+import { createRateLimiter } from "./middleware/rateLimit";
 
 import authRoutes from "./routes/auth.routes";
 import itemsRoutes from "./routes/items.routes";
@@ -20,8 +20,18 @@ import paymentsRoutes from "./routes/payments.routes";
 import uploadsRoutes from "./routes/uploads.routes";
 import ekycRoutes from "./routes/ekyc.routes";
 import rbacRoutes from "./routes/rbac.routes";
+import letterheadRoutes from "./routes/letterhead.routes";
+import draftsRoutes from "./routes/drafts.routes";
 
 const app = express();
+app.set("trust proxy", 1);
+app.disable("x-powered-by");
+
+const authLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: 35,
+  message: "Too many authentication attempts. Please wait a minute and try again.",
+});
 
 app.use(
   helmet({
@@ -51,7 +61,7 @@ app.get("/health", (_req, res) => {
   });
 });
 
-app.use("/api/auth", authRoutes);
+app.use("/api/auth", authLimiter, authRoutes);
 app.use("/api/items", itemsRoutes);
 app.use("/api/rentals", rentalsRoutes);
 app.use("/api/users", usersRoutes);
@@ -64,6 +74,8 @@ app.use("/api/payments", paymentsRoutes);
 app.use("/api/uploads", uploadsRoutes);
 app.use("/api/ekyc", ekycRoutes);
 app.use("/api/rbac", rbacRoutes);
+app.use("/api/letterhead", letterheadRoutes);
+app.use("/api/drafts", draftsRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({ error: "Route not found" });
