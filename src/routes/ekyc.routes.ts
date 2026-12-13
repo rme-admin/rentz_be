@@ -9,6 +9,7 @@ import {
   sendEmail,
   sendVerificationMeetingInviteEmail,
 } from "../services/email.service";
+import { SubmittedDocSummary, validateAgainstEkycSetup } from "../utils/ekycValidation";
 import {
   calculateAgeFromDob,
   fetchCashfreeDigiLockerAadhaar,
@@ -25,21 +26,20 @@ router.post("/manual/submit", requireAuth, async (req, res) => {
     .object({
       verifiedName: z.string().min(2),
       dob: z.string().optional().default(""),
-      aadhaarNumber: z
-        .string()
-        .regex(/^\d{12}$/, "Enter valid 12-digit Aadhaar number")
-        .optional()
-        .or(z.literal("")),
+      aadhaarNumber: z.string().optional().default(""),
       aadhaarDocUrl: z.string().optional().default(""),
-      panNumber: z
-        .string()
-        .regex(/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/, "Invalid PAN format")
-        .optional()
-        .or(z.literal("")),
+      panNumber: z.string().optional().default(""),
       panDocUrl: z.string().optional().default(""),
       customSubmissions: z.record(z.string(), z.unknown()).optional(),
     })
     .parse(req.body);
+
+  const submittedDocs = Array.isArray(
+    (data.customSubmissions as { documents?: unknown } | undefined)?.documents
+  )
+    ? ((data.customSubmissions as { documents: SubmittedDocSummary[] }).documents)
+    : [];
+  await validateAgainstEkycSetup("ekyc_setup_customer", submittedDocs);
 
   const age = data.dob ? calculateAgeFromDob(data.dob) : 0;
   if (data.dob && age < 14) {
@@ -331,9 +331,10 @@ router.post("/digilocker/init", requireAuth, async (req, res) => {
 });
 
 router.post("/digilocker/complete", requireAuth, async (req, res) => {
-  const { verificationId } = z
+  const { verificationId, scope } = z
     .object({
       verificationId: z.string().min(1),
+      scope: z.enum(["customer", "lender"]).optional().default("customer"),
     })
     .parse(req.body);
 
@@ -342,6 +343,24 @@ router.post("/digilocker/complete", requireAuth, async (req, res) => {
   const existing = (req.user!.ekycData as Record<string, unknown> | null) || {};
   const now = new Date();
   const expiresAt = new Date(now.getTime() + cashfreeCfg.ekycExpiryDays * 86400000);
+
+  if (scope === "lender") {
+    const updated = await prisma.user.update({
+      where: { id: req.user!.id },
+      data: {
+        ekycData: {
+          ...existing,
+          lenderDigilockerVerified: true,
+          lenderVerifiedName: aadhaar.verifiedName,
+          lenderAadhaarLast4: aadhaar.aadhaarLast4,
+          lenderVerificationId: verificationId,
+        } as import("../../generated/prisma/client").Prisma.InputJsonValue,
+      },
+      include: { rbacRole: true },
+    });
+    res.json({ user: serializeUser(updated) });
+    return;
+  }
 
   const ekycData = {
     ...existing,
@@ -400,26 +419,49 @@ router.post("/pan/verify", requireAuth, async (req, res) => {
         .string()
         .regex(/^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/, "Invalid PAN format (e.g. ABCDE1234F)"),
       name: z.string().min(2),
+      scope: z.enum(["customer", "lender"]).optional().default("customer"),
     })
     .parse(req.body);
 
   const existing = (req.user!.ekycData as Record<string, unknown> | null) || {};
-  if (!existing.digilockerVerified) {
+  const isDlVerified =
+    data.scope === "lender"
+      ? Boolean(existing.lenderDigilockerVerified)
+      : Boolean(existing.digilockerVerified);
+  if (!isDlVerified) {
     throw new AppError("Complete DigiLocker Aadhaar eKYC first.", 400);
   }
-  if (typeof existing.age === "number" && existing.age < 18) {
+  if (data.scope === "customer" && typeof existing.age === "number" && existing.age < 18) {
     throw new AppError("PAN verification is available for users aged 18+.", 400);
   }
 
   const cashfreeCfg = await getCashfreeConfigFromDb();
   const verified =
-    cashfreeCfg.ekycMode === "manual" && (!cashfreeCfg.clientId || !cashfreeCfg.clientSecret)
+    (cashfreeCfg.ekycMode === "manual" && cashfreeCfg.lenderEkycMode === "manual") &&
+    (!cashfreeCfg.clientId || !cashfreeCfg.clientSecret)
       ? {
           verified: true,
           registeredName: data.name.trim(),
           panNumber: data.panNumber.toUpperCase().trim(),
         }
       : await verifyCashfreePan(data);
+
+  if (data.scope === "lender") {
+    const updated = await prisma.user.update({
+      where: { id: req.user!.id },
+      data: {
+        ekycData: {
+          ...existing,
+          lenderPanNumber: verified.panNumber,
+          lenderPanVerified: true,
+          lenderPanRegisteredName: verified.registeredName,
+        } as import("../../generated/prisma/client").Prisma.InputJsonValue,
+      },
+      include: { rbacRole: true },
+    });
+    res.json({ user: serializeUser(updated) });
+    return;
+  }
 
   const ekycData = {
     ...existing,

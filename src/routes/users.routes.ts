@@ -5,6 +5,7 @@ import { prisma } from "../config/prisma";
 import { requireAuth, requireRole, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeUser } from "../utils/serializers";
+import { SubmittedDocSummary, validateAgainstEkycSetup } from "../utils/ekycValidation";
 import { sendRegistrationAndSetPasswordNotice } from "../services/onboarding.service";
 
 const router = Router();
@@ -313,6 +314,21 @@ router.post("/kyc/submit", requireAuth, async (req, res) => {
       customSubmissions: z.record(z.string(), z.unknown()).optional(),
     })
     .parse(req.body);
+
+  const isAutomaticMode =
+    (customSubmissions as { mode?: string } | undefined)?.mode === "automatic";
+  if (!isAutomaticMode) {
+    const submittedDocs: SubmittedDocSummary[] = Array.isArray(
+      (customSubmissions as { documents?: unknown } | undefined)?.documents
+    )
+      ? ((customSubmissions as { documents: SubmittedDocSummary[] }).documents)
+      : documents.map((d) => ({
+          name: d.idType,
+          docUrl: d.documentUrl,
+          fields: d.fields,
+        }));
+    await validateAgainstEkycSetup("ekyc_setup_lender", submittedDocs);
+  }
 
   const stampedDocs = documents.map((d) => ({
     ...d,
