@@ -1,0 +1,96 @@
+key,label,pageKey,apiPattern
+users-list,Renters Directory,users-list,/api/users
+users-add,Add New Renter,users-add,/api/users
+providers-list,Lenders Directory,providers-list,/api/users
+providers-add,Add New Lender,providers-add,/api/users
+official-listing,RentZ Official Fleet,official-listing,/api/items
+orders,"Orders, Agreements & Returns",orders,/api/rentals
+requests-ekyc,Rental 2nd-Level eKYC Verification,requests-ekyc,/api/rentals
+requests-provider,Lender Registration KYC,requests-provider,/api/users
+requests-listing,Add to Listing Approvals,requests-listing,/api/items
+master-hubs,RentZ Hubs & Map Setup,master-hubs,/api/hubs
+master-categories,Product Categories,master-categories,/api/categories
+master-docs,Identity Doc Types,master-docs,/api/config
+master-fees,Fees & Commission,master-fees,/api/config
+master-razorpay,Razorpay Payment Setup,master-razorpay,/api/config
+master-cashfree,Cashfree eKYC & Age Rules,master-cashfree,/api/config
+master-smtp,Zoho Mail & SMTP Setup,master-smtp,/api/config
+master-pages,Website Pages Content,master-pages,/api/config
+master-contact,Contact Us & Enquiries,master-contact,/api/enquiries
+access-users,Accesses: Employee Users,access-users,/api/rbac
+access-roles,Accesses: Roles,access-roles,/api/rbac
+access-permissions,Accesses: Permissions,access-permissions,/api/rbac
+users-status,Action: Enable/Disable Renter & Request Re-KYC,users-list,/api/users
+users-delete,Action: Delete Renter Account,users-list,/api/users
+providers-status,Action: Enable/Disable Lender Account,providers-list,/api/users
+orders-extend,Action: Extend Rental Period,orders,/api/rentals
+orders-settle,Action: Settle Return / Reject Return,orders,/api/rentals
+orders-delete,Action: Delete Rental Order,orders,/api/rentals
+requests-ekyc-action,Action: Approve / Need Info / Reject Rental eKYC,requests-ekyc,/api/rentals
+requests-provider-action,Action: Approve / Reject Lender KYC,requests-provider,/api/users
+requests-listing-action,Action: Approve / Reject Listing Request,requests-listing,/api/items
+master-hubs-edit,Action: Add / Edit / Toggle / Delete Hubs,master-hubs,/api/hubs
+master-pages-edit,Action: Edit Website Pages Content,master-pages,/api/config
+master-contact-reply,Action: Change Enquiry Status & Reply via Mail,master-contact,/api/enquiries
+master-contact-delete,Action: Delete Contact Enquiry,master-contact,/api/enquiries
+lender-listings,Product Listing: Lender Listings (View),lender-listings,/api/items
+users-ekyc-action,Action: Review Manual Account eKYC,requests-ekyc,/api/ekyc
+items-create,Action: Add Official Fleet Item,official-listing,/api/items
+items-edit,Action: Edit / Change Status of Product Listing,official-listing,/api/items
+items-delete,Action: Delete Product Listing,official-listing,/api/items
+master-categories-edit,Action: Add / Edit / Delete Product Categories,master-categories,/api/categories
+master-docs-edit,Action: Add / Edit / Delete Identity Doc Types,master-docs,/api/config
+master-fees-edit,Action: Update Fees & Commission,master-fees,/api/config
+master-razorpay-edit,Action: Update Razorpay Payment Setup,master-razorpay,/api/config
+master-cashfree-edit,Action: Update Cashfree eKYC & Verification Criteria,master-cashfree,/api/config
+master-smtp-edit,Action: Update & Test Zoho Mail / SMTP Setup,master-smtp,/api/config
+master-faq,Help & FAQs (View),master-faq,/api/config
+master-faq-edit,Action: Add / Edit / Delete Help FAQs,master-faq,/api/config
+users-ekyc-setup,eKYC Setup (Customer),users-ekyc-setup,/api/config
+lenders-ekyc-setup,eKYC Setup (Lender),lenders-ekyc-setup,/api/config
+products-bulk-import,Product Listing: Bulk Excel/CSV Import,official-listing,/api/items
+orders-verifications,Orders: Customer Verifications & Rules,orders-verifications,/api/rentals
+master-agreement,Legal Agreement Template (View/Edit),master-agreement,/api/config
+master-sms,SMS Gateway Setup (View/Edit),master-sms,/api/config
+master-maps,Google Maps Setup (View/Edit),master-maps,/api/config
+master-google-auth,Google Sign-In OAuth Setup (View/Edit),master-google-auth,/api/config
+users-restore,Action: Restore Soft-Deleted Users,users-list,/api/users
+users-hard-delete,Action: Hard Delete & View Soft-Deleted Users,users-list,/api/users
+templates-letterhead,Templates: Official Letterhead Builder & Print,templates-letterhead,/api/letterhead
+orders-view,Orders: View All Bookings & Details,orders,/api/rentals
+orders-edit,"Action: Edit Order Status, Delivery Fee & Request Info",orders,/api/rentals
+users-ekyc,Users: Account eKYC Verification Queue,requests-ekyc,/api/ekyc
+users-ekyc-review,Action: Review & Sync User Account eKYC Details,requests-ekyc,/api/ekyc
+items-restore,Action: Restore Soft-Deleted Product Listing,official-listing,/api/items
+items-hard-delete,Action: Hard Delete & View Deleted Product Listings,official-listing,/api/items
+orders-restore,Action: Restore Soft-Deleted Rental Order,orders,/api/rentals
+orders-hard-delete,Action: Hard Delete & View Deleted Rental Orders,orders,/api/rentals
+hubs-soft-delete,Action: Soft Delete RentZ Hub,master-hubs,/api/hubs
+hubs-restore,Action: Restore Soft-Deleted Hub,master-hubs,/api/hubs
+hubs-hard-delete,Action: Hard Delete & View Deleted Hubs,master-hubs,/api/hubs
+categories-soft-delete,Action: Soft Delete Product Category,master-categories,/api/categories
+categories-restore,Action: Restore Soft-Deleted Category,master-categories,/api/categories
+categories-hard-delete,Action: Hard Delete & View Deleted Categories,master-categories,/api/categories
+docs-soft-delete,Action: Soft Delete Identity Doc Type,master-docs,/api/config
+docs-restore,Action: Restore Soft-Deleted Identity Doc Type,master-docs,/api/config
+docs-hard-delete,Action: Hard Delete & View Deleted Doc Types,master-docs,/api/config
+letterhead-soft-delete,Action: Soft Delete Letterhead Print,templates-letterhead,/api/letterhead
+letterhead-restore,Action: Restore Soft-Deleted Letterhead Print,templates-letterhead,/api/letterhead
+letterhead-hard-delete,Action: Hard Delete & View Deleted Letterhead Prints,templates-letterhead,/api/letterhead
+enquiries-restore,Action: Restore Soft-Deleted Contact Enquiry,master-contact,/api/enquiries
+enquiries-hard-delete,Action: Hard Delete & View Deleted Enquiries,master-contact,/api/enquiries
+trash-view,Data Recovery (Trash): View Soft-Deleted Records,trash-recovery,/api/trash
+dashboard,Dashboard Overview (View),dashboard,/api/rentals
+user-portal-catalog,User Portal: Browse Catalog & Item Details,user-portal-catalog,/api/items
+user-portal-booking,User Portal: Rental Booking & Checkout,user-portal-booking,/api/rentals
+user-portal-rentals,"User Portal: My Rentals, Extensions & Returns",user-portal-rentals,/api/rentals
+user-portal-ekyc,User Portal: Account eKYC Verification,user-portal-ekyc,/api/ekyc
+user-portal-profile,User Portal: Account Profile & Security,user-portal-profile,/api/users
+user-portal-wishlist,User Portal: Wishlist Management,user-portal-wishlist,/api/wishlist
+lender-portal-dashboard,Lender Portal: Dashboard & Booking Approvals,lender-portal-dashboard,/api/lender
+lender-portal-new-item,Lender Portal: Add New Product Listing,lender-portal-new-item,/api/items
+lender-portal-edit-item,Lender Portal: Edit / Delete Own Listings,lender-portal-edit-item,/api/items
+lender-portal-kyc,Lender Portal: Lender eKYC Verification,lender-portal-kyc,/api/users
+access-permissions-soft-delete,Action: Soft Delete Permission Registry Entry,access-permissions,/api/rbac
+access-permissions-restore,Action: Restore Soft-Deleted Permission,access-permissions,/api/rbac
+access-permissions-hard-delete,Action: Hard Delete Permission Registry Entry,access-permissions,/api/rbac

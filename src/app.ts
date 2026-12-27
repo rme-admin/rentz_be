@@ -26,6 +26,7 @@ import draftsRoutes from "./routes/drafts.routes";
 import lenderRoutes from "./routes/lender.routes";
 import cronRoutes from "./routes/cron.routes";
 import trashRoutes from "./routes/trash.routes";
+import databaseRoutes from "./routes/database.routes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -84,6 +85,7 @@ app.use("/api/drafts", draftsRoutes);
 app.use("/api/lender", lenderRoutes);
 app.use("/api/cron", cronRoutes);
 app.use("/api/trash", trashRoutes);
+app.use("/api/database", databaseRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({ error: "Route not found" });

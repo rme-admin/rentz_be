@@ -2,7 +2,7 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth, requireRole, requireAdminOrPerm } from "../middleware/auth";
+import { requireAuth, requireRole, requireAdminOrPerm, hydrateUserRolePermissions, hasUserPortalPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import {
   getEkycMaskRulesFromDb,
@@ -79,9 +79,17 @@ router.get("/:id", requireAuth, async (req, res) => {
 
 router.post("/", requireAuth, requireAdminOrPerm("users-add", "providers-add"), async (req, res) => {
   const data = createUserSchema.parse(req.body);
+  if (data.role === "admin" && req.user!.role !== "admin") {
+    throw new AppError("Only administrators can create administrator accounts.", 403);
+  }
   const passwordHash = await bcrypt.hash(data.password || "password123", 10);
 
   const isProvider = data.role === "owner" || data.isVerified !== undefined;
+  const targetRoleName = data.role === "owner" ? "Lender" : data.role === "renter" ? "User" : null;
+  const defaultRoleRow = targetRoleName
+    ? await prisma.rbacRole.findFirst({ where: { name: targetRoleName }, select: { id: true } })
+    : null;
+
   const user = await prisma.user.create({
     data: {
       id: isProvider ? `user-provider-${Date.now()}` : `user-${Date.now()}`,
@@ -94,6 +102,7 @@ router.post("/", requireAuth, requireAdminOrPerm("users-add", "providers-add"), 
       status: data.status,
       gender: data.gender,
       role: data.role,
+      rbacRoleId: defaultRoleRow?.id ?? null,
       lenderType: data.lenderType || "external",
       isEmailVerified: true,
       isActive: true,
@@ -104,6 +113,7 @@ router.post("/", requireAuth, requireAdminOrPerm("users-add", "providers-add"), 
         : "NOT_APPLIED",
       kycDocuments: [],
     },
+    include: { rbacRole: true },
   });
 
   sendRegistrationAndSetPasswordNotice({
@@ -325,6 +335,24 @@ router.post("/:id/request-deletion", requireAuth, async (req, res) => {
 });
 
 router.post("/kyc/submit", requireAuth, async (req, res) => {
+  if (req.user!.role !== "admin") {
+    const lenderRole = await prisma.rbacRole.findFirst({
+      where: { name: "Lender" },
+      select: { permissions: true },
+    });
+    const lenderPerms = Array.isArray(lenderRole?.permissions)
+      ? (lenderRole!.permissions as string[])
+      : [];
+    const allowedByUserRole = hasUserPortalPerm(req.user!, "lender-portal-kyc");
+    const allowedByLenderRole =
+      lenderPerms.includes("*") || lenderPerms.includes("lender-portal-kyc");
+    if (!allowedByUserRole && !(req.user!.role === "renter" && allowedByLenderRole)) {
+      throw new AppError(
+        "Lender KYC verification is currently restricted for your role by the administrator.",
+        403
+      );
+    }
+  }
   const { documents, customSubmissions } = z
     .object({
       documents: z.array(

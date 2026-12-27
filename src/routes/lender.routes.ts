@@ -2,7 +2,13 @@ import { Router } from "express";
 import { z } from "zod";
 import bcrypt from "bcryptjs";
 import { prisma } from "../config/prisma";
-import { requireAuth, requireAdminOrPerm, signAccessToken } from "../middleware/auth";
+import {
+  requireAuth,
+  requireAdminOrPerm,
+  requirePortalPerm,
+  hydrateUserRolePermissions,
+  signAccessToken,
+} from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import {
   getEkycMaskRulesFromDb,
@@ -61,6 +67,7 @@ router.post("/auth/register", async (req, res) => {
     include: { rbacRole: true },
   });
 
+  await hydrateUserRolePermissions(user);
   const accessToken = signAccessToken(user, `lender-${Date.now()}`);
   res.status(201).json({
     lender: serializeUserForClient(user),
@@ -96,6 +103,7 @@ router.post("/auth/login", async (req, res) => {
     throw new AppError("Incorrect password. Please try again.", 401);
   }
 
+  await hydrateUserRolePermissions(user);
   const accessToken = signAccessToken(user, `lender-${Date.now()}`);
   res.json({
     lender: serializeUserForClient(user),
@@ -111,12 +119,13 @@ router.get("/auth/me", requireAuth, async (req, res) => {
     include: { rbacRole: true },
   });
   if (!user) throw new AppError("Account not found.", 404);
+  await hydrateUserRolePermissions(user);
   const maskRules = await getEkycMaskRulesFromDb();
   res.json({ lender: serializeUserForClient(user, maskRules) });
 });
 
 // GET /api/lender/items — Strictly scoped to the authenticated lender ONLY
-router.get("/items", requireAuth, async (req, res) => {
+router.get("/items", requireAuth, requirePortalPerm("lender-portal-dashboard"), async (req, res) => {
   const items = await prisma.item.findMany({
     where: { ownerId: req.user!.id },
     include: {
@@ -129,7 +138,7 @@ router.get("/items", requireAuth, async (req, res) => {
 });
 
 // GET /api/lender/rentals — Strictly scoped to rentals for this lender's items ONLY
-router.get("/rentals", requireAuth, async (req, res) => {
+router.get("/rentals", requireAuth, requirePortalPerm("lender-portal-dashboard"), async (req, res) => {
   const requests = await prisma.rentalRequest.findMany({
     where: { item: { ownerId: req.user!.id } },
     include: { renter: true },

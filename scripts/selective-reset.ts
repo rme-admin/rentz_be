@@ -8,9 +8,7 @@ const args = process.argv.slice(2);
 const isDryRun = args.includes("--dry-run");
 const skipBackup = args.includes("--no-backup");
 const emailArg = args.find((a) => a.startsWith("--admin-email="));
-const ADMIN_EMAIL = emailArg
-  ? emailArg.split("=")[1].trim().toLowerCase()
-  : "pruthviraj@rentz.live";
+const ADMIN_EMAIL = emailArg ? emailArg.split("=")[1].trim().toLowerCase() : null;
 
 // PlatformConfig keys preserved across resets (API/gateway keys, SMTP, SMS, Maps, Google Auth, Fees)
 const KEPT_CONFIG_KEYS = new Set([
@@ -104,18 +102,22 @@ async function createBackupSnapshot() {
 
 async function run() {
   console.log("RentZ Selective DB Reset");
-  console.log(`- Preserving admin account: ${ADMIN_EMAIL}`);
+  console.log(
+    `- Preserving admin account(s): ${ADMIN_EMAIL || "all accounts with role = 'admin'"}`
+  );
   console.log(`- Mode: ${isDryRun ? "DRY RUN (no changes written)" : "LIVE RESET"}`);
 
-  const adminUser = await prisma.user.findFirst({
-    where: { email: ADMIN_EMAIL },
+  const adminUsers = await prisma.user.findMany({
+    where: ADMIN_EMAIL ? { email: ADMIN_EMAIL } : { role: "admin" },
+    select: { id: true, email: true },
   });
 
-  if (!adminUser) {
+  if (adminUsers.length === 0) {
     throw new Error(
-      `Admin user "${ADMIN_EMAIL}" was not found. Aborting reset so you do not lose admin access.`
+      `No admin user found (${ADMIN_EMAIL || "role = 'admin'"}). Aborting reset so you do not lose admin access.`
     );
   }
+  const preservedAdminIds = adminUsers.map((u) => u.id);
 
   if (!skipBackup && !isDryRun) {
     const backupFile = await createBackupSnapshot();
@@ -135,7 +137,7 @@ async function run() {
 
   const counts = {
     usersToDelete: await prisma.user.count({
-      where: { id: { not: adminUser.id } },
+      where: { id: { notIn: preservedAdminIds } },
     }),
     sessionsToDelete: await prisma.session.count(),
     itemsToDelete: await prisma.item.count(),
@@ -180,11 +182,11 @@ async function run() {
     }
 
     await tx.user.deleteMany({
-      where: { id: { not: adminUser.id } },
+      where: { id: { notIn: preservedAdminIds } },
     });
 
-    await tx.user.update({
-      where: { id: adminUser.id },
+    await tx.user.updateMany({
+      where: { id: { in: preservedAdminIds } },
       data: {
         role: "admin",
         isActive: true,
@@ -199,9 +201,15 @@ async function run() {
       });
     }
 
+    const today = new Date().toISOString().split("T")[0];
     await tx.websitePage.deleteMany();
     for (const page of EMPTY_WEBSITE_PAGES) {
-      await tx.websitePage.create({ data: page });
+      await tx.websitePage.create({
+        data: {
+          ...page,
+          lastUpdated: today,
+        },
+      });
     }
   });
 

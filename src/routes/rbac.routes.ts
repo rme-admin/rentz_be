@@ -2,10 +2,11 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth, requireRole } from "../middleware/auth";
+import { requireAuth, requireRole, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeUser } from "../utils/serializers";
 import { sendRegistrationAndSetPasswordNotice } from "../services/onboarding.service";
+import { resolveDeleteAction } from "../utils/deletePolicy";
 
 const router = Router();
 
@@ -95,18 +96,132 @@ const DEFAULT_PERMISSIONS = [
   { key: "enquiries-restore", label: "Action: Restore Soft-Deleted Contact Enquiry", pageKey: "master-contact", apiPattern: "/api/enquiries" },
   { key: "enquiries-hard-delete", label: "Action: Hard Delete & View Deleted Enquiries", pageKey: "master-contact", apiPattern: "/api/enquiries" },
   { key: "trash-view", label: "Data Recovery (Trash): View Soft-Deleted Records", pageKey: "trash-recovery", apiPattern: "/api/trash" },
+
+  // Customer (User) Portal Pages & Features
+  { key: "user-portal-catalog", label: "User Portal: Browse Catalog & Item Details", pageKey: "user-portal-catalog", apiPattern: "/api/items" },
+  { key: "user-portal-booking", label: "User Portal: Rental Booking & Checkout", pageKey: "user-portal-booking", apiPattern: "/api/rentals" },
+  { key: "user-portal-rentals", label: "User Portal: My Rentals, Extensions & Returns", pageKey: "user-portal-rentals", apiPattern: "/api/rentals" },
+  { key: "user-portal-ekyc", label: "User Portal: Account eKYC Verification", pageKey: "user-portal-ekyc", apiPattern: "/api/ekyc" },
+  { key: "user-portal-profile", label: "User Portal: Account Profile & Security", pageKey: "user-portal-profile", apiPattern: "/api/users" },
+  { key: "user-portal-wishlist", label: "User Portal: Wishlist Management", pageKey: "user-portal-wishlist", apiPattern: "/api/wishlist" },
+
+  // Lender Portal Pages & Features
+  { key: "lender-portal-dashboard", label: "Lender Portal: Dashboard & Booking Approvals", pageKey: "lender-portal-dashboard", apiPattern: "/api/lender" },
+  { key: "lender-portal-new-item", label: "Lender Portal: Add New Product Listing", pageKey: "lender-portal-new-item", apiPattern: "/api/items" },
+  { key: "lender-portal-edit-item", label: "Lender Portal: Edit / Delete Own Listings", pageKey: "lender-portal-edit-item", apiPattern: "/api/items" },
+  { key: "lender-portal-kyc", label: "Lender Portal: Lender eKYC Verification", pageKey: "lender-portal-kyc", apiPattern: "/api/users" },
+  { key: "access-permissions-soft-delete", label: "Action: Soft Delete Permission Registry Entry", pageKey: "access-permissions", apiPattern: "/api/rbac" },
+  { key: "access-permissions-restore", label: "Action: Restore Soft-Deleted Permission", pageKey: "access-permissions", apiPattern: "/api/rbac" },
+  { key: "access-permissions-hard-delete", label: "Action: Hard Delete Permission Registry Entry", pageKey: "access-permissions", apiPattern: "/api/rbac" },
 ];
 
+export const DEFAULT_USER_PORTAL_PERMS = [
+  "user-portal-catalog",
+  "user-portal-booking",
+  "user-portal-rentals",
+  "user-portal-ekyc",
+  "user-portal-profile",
+  "user-portal-wishlist",
+];
+
+export const DEFAULT_LENDER_PORTAL_PERMS = [
+  ...DEFAULT_USER_PORTAL_PERMS,
+  "lender-portal-dashboard",
+  "lender-portal-new-item",
+  "lender-portal-edit-item",
+  "lender-portal-kyc",
+];
+
+const PROTECTED_SYSTEM_ROLES = new Set(["admin", "user", "lender"]);
+
 export async function ensureDefaultPermissions() {
-  await prisma.rbacPermission.createMany({
-    data: DEFAULT_PERMISSIONS,
-    skipDuplicates: true,
+  const expectedSeedMarker = `v2_${DEFAULT_PERMISSIONS.length}`;
+  const permSeedRow = await prisma.platformConfig.findUnique({
+    where: { key: "rbac_default_permissions_seed_ver" },
   });
+
+  if (permSeedRow?.value !== expectedSeedMarker) {
+    await prisma.rbacPermission.createMany({
+      data: DEFAULT_PERMISSIONS,
+      skipDuplicates: true,
+    });
+    await prisma.platformConfig.upsert({
+      where: { key: "rbac_default_permissions_seed_ver" },
+      update: { value: expectedSeedMarker },
+      create: { key: "rbac_default_permissions_seed_ver", value: expectedSeedMarker },
+    });
+  }
+
+  // Ensure built-in Admin, User, and Lender roles exist
+  const existingRoles = await prisma.rbacRole.findMany();
+  const findByName = (target: string) =>
+    existingRoles.find((r) => r.name.trim().toLowerCase() === target);
+
+  if (!findByName("admin")) {
+    await prisma.rbacRole.create({
+      data: {
+        name: "Admin",
+        description: "Full System Administrator (Protected)",
+        permissions: ["*"],
+      },
+    });
+  }
+  if (!findByName("user")) {
+    await prisma.rbacRole.create({
+      data: {
+        name: "User",
+        description: "Standard customer / renter role",
+        permissions: DEFAULT_USER_PORTAL_PERMS,
+      },
+    });
+  }
+  if (!findByName("lender")) {
+    await prisma.rbacRole.create({
+      data: {
+        name: "Lender",
+        description: "Equipment lender / partner role",
+        permissions: DEFAULT_LENDER_PORTAL_PERMS,
+      },
+    });
+  }
+
+  // One-time seed of portal permissions onto pre-existing User & Lender roles
+  const seedMarker = await prisma.platformConfig.findUnique({
+    where: { key: "rbac_portal_defaults_seeded_v1" },
+  });
+  if (!seedMarker) {
+    const freshRoles = await prisma.rbacRole.findMany();
+    const userRole = freshRoles.find((r) => r.name.trim().toLowerCase() === "user");
+    const lenderRole = freshRoles.find((r) => r.name.trim().toLowerCase() === "lender");
+
+    if (userRole) {
+      const existing = Array.isArray(userRole.permissions) ? (userRole.permissions as string[]) : [];
+      const merged = Array.from(new Set([...existing, ...DEFAULT_USER_PORTAL_PERMS]));
+      await prisma.rbacRole.update({
+        where: { id: userRole.id },
+        data: { permissions: merged },
+      });
+    }
+    if (lenderRole) {
+      const existing = Array.isArray(lenderRole.permissions) ? (lenderRole.permissions as string[]) : [];
+      const merged = Array.from(new Set([...existing, ...DEFAULT_LENDER_PORTAL_PERMS]));
+      await prisma.rbacRole.update({
+        where: { id: lenderRole.id },
+        data: { permissions: merged },
+      });
+    }
+    await prisma.platformConfig.upsert({
+      where: { key: "rbac_portal_defaults_seeded_v1" },
+      update: { value: true },
+      create: { key: "rbac_portal_defaults_seeded_v1", value: true },
+    });
+  }
 }
 
 router.get("/permissions", requireAuth, requireRole("admin"), async (_req, res) => {
   await ensureDefaultPermissions();
   const permissions = await prisma.rbacPermission.findMany({
+    where: { deletedAt: null },
     orderBy: { createdAt: "asc" },
   });
   res.json({ permissions });
@@ -122,23 +237,83 @@ router.post("/permissions", requireAuth, requireRole("admin"), async (req, res) 
     })
     .parse(req.body);
 
-  const permission = await prisma.rbacPermission.create({
-    data: {
-      key: data.key.trim(),
-      label: data.label.trim(),
-      pageKey: data.pageKey?.trim() || null,
-      apiPattern: data.apiPattern?.trim() || null,
-    },
-  });
+  const key = data.key.trim();
+  const existing = await prisma.rbacPermission.findUnique({ where: { key } });
+  if (existing && !existing.deletedAt) {
+    throw new AppError(`Permission "${key}" already exists.`, 409);
+  }
+
+  const permission = existing
+    ? await prisma.rbacPermission.update({
+        where: { id: existing.id },
+        data: {
+          label: data.label.trim(),
+          pageKey: data.pageKey?.trim() || null,
+          apiPattern: data.apiPattern?.trim() || null,
+          deletedAt: null,
+          deletedBy: null,
+        },
+      })
+    : await prisma.rbacPermission.create({
+        data: {
+          key,
+          label: data.label.trim(),
+          pageKey: data.pageKey?.trim() || null,
+          apiPattern: data.apiPattern?.trim() || null,
+        },
+      });
   res.status(201).json({ permission });
 });
 
-router.delete("/permissions/:id", requireAuth, requireRole("admin"), async (req, res) => {
-  await prisma.rbacPermission.delete({ where: { id: String(req.params.id) } });
-  res.json({ success: true });
+router.delete("/permissions/:id", requireAuth, requireAdminOrPerm("access-permissions-soft-delete", "access-permissions-hard-delete", "access-permissions"), async (req, res) => {
+  const id = String(req.params.id);
+  const existing = await prisma.rbacPermission.findUnique({ where: { id } });
+  if (!existing) {
+    throw new AppError("Permission not found", 404);
+  }
+
+  const mode = resolveDeleteAction({
+    user: req.user!,
+    requestedMode: req.query.mode,
+    softPermKeys: ["access-permissions-soft-delete", "access-permissions"],
+    hardPermKeys: ["access-permissions-hard-delete"],
+  });
+
+  if (mode === "hard") {
+    await prisma.rbacPermission.delete({ where: { id } });
+    res.json({ success: true, mode: "hard" });
+    return;
+  }
+
+  const updated = await prisma.rbacPermission.update({
+    where: { id },
+    data: {
+      deletedAt: new Date(),
+      deletedBy: req.user!.email,
+    },
+  });
+  res.json({ success: true, mode: "soft", permission: updated });
 });
 
+router.post(
+  "/permissions/:id/restore",
+  requireAuth,
+  requireAdminOrPerm("access-permissions-restore", "access-permissions-hard-delete"),
+  async (req, res) => {
+    const id = String(req.params.id);
+    const updated = await prisma.rbacPermission.update({
+      where: { id },
+      data: {
+        deletedAt: null,
+        deletedBy: null,
+      },
+    });
+    res.json({ success: true, permission: updated });
+  }
+);
+
 router.get("/roles", requireAuth, requireRole("admin"), async (_req, res) => {
+  await ensureDefaultPermissions();
   const roles = await prisma.rbacRole.findMany({
     orderBy: { createdAt: "asc" },
     include: { _count: { select: { users: true } } },
@@ -166,6 +341,12 @@ router.post("/roles", requireAuth, requireRole("admin"), async (req, res) => {
 });
 
 router.put("/roles/:id", requireAuth, requireRole("admin"), async (req, res) => {
+  const id = String(req.params.id);
+  const existing = await prisma.rbacRole.findUnique({ where: { id } });
+  if (!existing) {
+    throw new AppError("Role not found", 404);
+  }
+
   const data = z
     .object({
       name: z.string().min(2).optional(),
@@ -174,8 +355,20 @@ router.put("/roles/:id", requireAuth, requireRole("admin"), async (req, res) => 
     })
     .parse(req.body);
 
+  const lowerName = existing.name.trim().toLowerCase();
+  if (PROTECTED_SYSTEM_ROLES.has(lowerName) && data.name !== undefined && data.name.trim().toLowerCase() !== lowerName) {
+    throw new AppError(`Built-in role "${existing.name}" cannot be renamed.`, 400);
+  }
+
+  if (lowerName === "admin") {
+    throw new AppError(
+      'The root "Admin" role always has full system access (*) and cannot be restricted. Create a custom role to grant scoped permissions.',
+      400
+    );
+  }
+
   const role = await prisma.rbacRole.update({
-    where: { id: String(req.params.id) },
+    where: { id },
     data: {
       ...(data.name !== undefined && { name: data.name.trim() }),
       ...(data.description !== undefined && { description: data.description.trim() }),
@@ -186,7 +379,18 @@ router.put("/roles/:id", requireAuth, requireRole("admin"), async (req, res) => 
 });
 
 router.delete("/roles/:id", requireAuth, requireRole("admin"), async (req, res) => {
-  await prisma.rbacRole.delete({ where: { id: String(req.params.id) } });
+  const id = String(req.params.id);
+  const existing = await prisma.rbacRole.findUnique({ where: { id } });
+  if (!existing) {
+    throw new AppError("Role not found", 404);
+  }
+  if (PROTECTED_SYSTEM_ROLES.has(existing.name.trim().toLowerCase())) {
+    throw new AppError(
+      `Built-in role "${existing.name}" cannot be deleted.`,
+      400
+    );
+  }
+  await prisma.rbacRole.delete({ where: { id } });
   res.json({ success: true });
 });
 
@@ -215,6 +419,18 @@ router.post("/employees", requireAuth, requireRole("admin"), async (req, res) =>
   const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
   if (existing) {
     throw new AppError("A user with this email already exists.", 409);
+  }
+
+  const assignedRole = await prisma.rbacRole.findUnique({ where: { id: data.rbacRoleId } });
+  if (!assignedRole) {
+    throw new AppError("Selected role does not exist.", 404);
+  }
+  const assignedPerms = Array.isArray(assignedRole.permissions) ? (assignedRole.permissions as string[]) : [];
+  if (assignedRole.name.trim().toLowerCase() === "admin" || assignedPerms.includes("*")) {
+    throw new AppError(
+      "Cannot assign the wildcard Admin role to an employee account. Please select a custom role.",
+      400
+    );
   }
 
   const passwordHash = await bcrypt.hash(data.password, 10);
@@ -259,6 +475,20 @@ router.put("/employees/:id", requireAuth, requireRole("admin"), async (req, res)
       password: z.string().min(4).optional().or(z.literal("")),
     })
     .parse(req.body);
+
+  if (data.rbacRoleId) {
+    const assignedRole = await prisma.rbacRole.findUnique({ where: { id: data.rbacRoleId } });
+    if (!assignedRole) {
+      throw new AppError("Selected role does not exist.", 404);
+    }
+    const assignedPerms = Array.isArray(assignedRole.permissions) ? (assignedRole.permissions as string[]) : [];
+    if (assignedRole.name.trim().toLowerCase() === "admin" || assignedPerms.includes("*")) {
+      throw new AppError(
+        "Cannot assign the wildcard Admin role to an employee account. Please select a custom role.",
+        400
+      );
+    }
+  }
 
   let normalizedEmail: string | undefined;
   if (data.email !== undefined) {
@@ -329,6 +559,8 @@ router.post("/permissions/bulk", requireAuth, requireRole("admin"), async (req, 
         label: r.label.trim(),
         pageKey: r.pageKey || null,
         apiPattern: r.apiPattern || null,
+        deletedAt: null,
+        deletedBy: null,
       },
       create: {
         key: r.key.trim(),
@@ -339,7 +571,10 @@ router.post("/permissions/bulk", requireAuth, requireRole("admin"), async (req, 
     });
     upserted += 1;
   }
-  const permissions = await prisma.rbacPermission.findMany({ orderBy: { createdAt: "asc" } });
+  const permissions = await prisma.rbacPermission.findMany({
+    where: { deletedAt: null },
+    orderBy: { createdAt: "asc" },
+  });
   res.status(201).json({ count: upserted, permissions });
 });
 

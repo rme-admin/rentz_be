@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth, requireAdminOrPerm } from "../middleware/auth";
+import { requireAuth, requireAdminOrPerm, requirePortalPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import {
   applyMaskPattern,
@@ -30,7 +30,7 @@ import {
 
 const router = Router();
 
-router.post("/manual/submit", requireAuth, async (req, res) => {
+router.post("/manual/submit", requireAuth, requirePortalPerm("user-portal-ekyc"), async (req, res) => {
   const data = z
     .object({
       verifiedName: z.string().min(2),
@@ -117,7 +117,7 @@ router.post("/manual/submit", requireAuth, async (req, res) => {
   res.json({ user: serializeUserForClient(updated, maskRules) });
 });
 
-router.post("/manual/resubmit-info", requireAuth, async (req, res) => {
+router.post("/manual/resubmit-info", requireAuth, requirePortalPerm("user-portal-ekyc"), async (req, res) => {
   const data = z
     .object({
       additionalInfoText: z.string().optional().default(""),
@@ -570,7 +570,7 @@ router.patch(
   }
 );
 
-router.get("/my-history", requireAuth, async (req, res) => {
+router.get("/my-history", requireAuth, requirePortalPerm("user-portal-ekyc"), async (req, res) => {
   const maskRules = await getEkycMaskRulesFromDb();
   const combinedRules = [...maskRules.customer, ...maskRules.lender];
   const panRule = combinedRules.find(
@@ -733,7 +733,7 @@ router.get("/history/:userId", requireAuth, requireAdminOrPerm("users-list", "re
   });
 });
 
-router.post("/digilocker/init", requireAuth, async (req, res) => {
+router.post("/digilocker/init", requireAuth, requirePortalPerm("user-portal-ekyc", "lender-portal-kyc"), async (req, res) => {
   const { redirectUrl } = z
     .object({
       redirectUrl: z.string().optional().default("http://localhost:3000/ekyc"),
@@ -745,7 +745,7 @@ router.post("/digilocker/init", requireAuth, async (req, res) => {
   res.json(result);
 });
 
-router.post("/digilocker/complete", requireAuth, async (req, res) => {
+router.post("/digilocker/complete", requireAuth, requirePortalPerm("user-portal-ekyc", "lender-portal-kyc"), async (req, res) => {
   const { verificationId, scope } = z
     .object({
       verificationId: z.string().min(1),
@@ -829,7 +829,7 @@ router.post("/digilocker/complete", requireAuth, async (req, res) => {
   res.json({ user: serializeUserForClient(updated, maskRules) });
 });
 
-router.post("/pan/verify", requireAuth, async (req, res) => {
+router.post("/pan/verify", requireAuth, requirePortalPerm("user-portal-ekyc", "lender-portal-kyc"), async (req, res) => {
   const data = z
     .object({
       panNumber: z
@@ -909,7 +909,7 @@ router.post("/pan/verify", requireAuth, async (req, res) => {
   res.json({ user: serializeUserForClient(updated, maskRules) });
 });
 
-router.post("/bank/verify", requireAuth, async (req, res) => {
+router.post("/bank/verify", requireAuth, requirePortalPerm("user-portal-ekyc", "lender-portal-kyc"), async (req, res) => {
   const data = z
     .object({
       accountNumber: z.string().min(6).max(24),

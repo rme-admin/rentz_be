@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, requirePortalPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 
 const router = Router();
@@ -29,7 +29,7 @@ router.get("/", requireAuth, async (req, res) => {
 });
 
 // PUT /api/drafts - Save or update a draft order (auto-expires after 24 hours)
-router.put("/", requireAuth, async (req, res) => {
+router.put("/", requireAuth, requirePortalPerm("user-portal-booking"), async (req, res) => {
   const data = upsertDraftSchema.parse(req.body);
   const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
 
@@ -63,7 +63,7 @@ router.put("/", requireAuth, async (req, res) => {
 });
 
 // DELETE /api/drafts/by-item/:itemId - Discard draft for a specific item
-router.delete("/by-item/:itemId", requireAuth, async (req, res) => {
+router.delete("/by-item/:itemId", requireAuth, requirePortalPerm("user-portal-booking"), async (req, res) => {
   const itemId = String(req.params.itemId);
   await prisma.draftOrder.deleteMany({
     where: { userId: req.user!.id, itemId },
@@ -72,7 +72,7 @@ router.delete("/by-item/:itemId", requireAuth, async (req, res) => {
 });
 
 // DELETE /api/drafts/:id - Discard a specific draft order
-router.delete("/:id", requireAuth, async (req, res) => {
+router.delete("/:id", requireAuth, requirePortalPerm("user-portal-booking"), async (req, res) => {
   const id = String(req.params.id);
   const existing = await prisma.draftOrder.findUnique({ where: { id } });
   if (!existing) {

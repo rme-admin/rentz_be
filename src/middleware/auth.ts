@@ -103,12 +103,73 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       return;
     }
 
+    await hydrateUserRolePermissions(user);
+
     req.user = user;
     req.sessionId = decoded.sessionId;
     next();
   } catch {
     res.status(401).json({ error: "Invalid or expired access token" });
   }
+}
+
+export type HydratableUser = User & {
+  rbacRole?: {
+    id: string;
+    name: string;
+    permissions: unknown;
+  } | null;
+};
+
+/**
+ * Resolves the effective RbacRole in memory when a renter or owner has no individual role override,
+ * dynamically reading the live "User" or "Lender" role permissions configured by Admin.
+ */
+export async function hydrateUserRolePermissions<T extends HydratableUser>(user: T): Promise<T> {
+  if (user.role === "admin" || user.rbacRole) {
+    return user;
+  }
+  const targetRoleName = user.role === "owner" ? "Lender" : user.role === "renter" ? "User" : null;
+  if (!targetRoleName) return user;
+
+  const fallbackRole = await prisma.rbacRole.findFirst({
+    where: { name: targetRoleName },
+    select: { id: true, name: true, permissions: true },
+  });
+  if (fallbackRole) {
+    user.rbacRole = fallbackRole;
+  }
+  return user;
+}
+
+export function getEffectivePermissions(user: HydratableUser): string[] {
+  if (user.role === "admin") return ["*"];
+  return Array.isArray(user.rbacRole?.permissions)
+    ? (user.rbacRole!.permissions as string[])
+    : [];
+}
+
+export function hasUserPortalPerm(user: HydratableUser, ...requiredPerms: string[]): boolean {
+  if (user.role === "admin") return true;
+  const perms = getEffectivePermissions(user);
+  if (perms.includes("*")) return true;
+  return requiredPerms.some((k) => perms.includes(k));
+}
+
+export function requirePortalPerm(...requiredPerms: string[]) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    if (!req.user) {
+      res.status(401).json({ error: "Authentication required" });
+      return;
+    }
+    if (hasUserPortalPerm(req.user as HydratableUser, ...requiredPerms)) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      error: "This feature is currently disabled or restricted for your role by the administrator.",
+    });
+  };
 }
 
 export function requireRole(...roles: UserRole[]) {

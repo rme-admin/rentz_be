@@ -26,6 +26,11 @@ router.get("/", requireAuth, async (req, res) => {
   const canEnquiries = hasAnyPerm(user, ["enquiries-restore", "enquiries-hard-delete", "trash-view"]);
   const canDocs = hasAnyPerm(user, ["docs-restore", "docs-hard-delete", "trash-view"]);
   const canLetterheads = hasAnyPerm(user, ["letterhead-restore", "letterhead-hard-delete", "trash-view"]);
+  const canPermissions = hasAnyPerm(user, [
+    "access-permissions-restore",
+    "access-permissions-hard-delete",
+    "trash-view",
+  ]);
 
   const [
     usersRows,
@@ -36,6 +41,7 @@ router.get("/", requireAuth, async (req, res) => {
     enquiriesRows,
     docsRows,
     letterheadRows,
+    permissionsRows,
   ] = await Promise.all([
     canUsers
       ? prisma.user.findMany({
@@ -87,6 +93,12 @@ router.get("/", requireAuth, async (req, res) => {
           orderBy: { deletedAt: "desc" },
         })
       : [],
+    canPermissions
+      ? prisma.rbacPermission.findMany({
+          where: { deletedAt: { not: null } },
+          orderBy: { deletedAt: "desc" },
+        })
+      : [],
   ]);
 
   res.json({
@@ -110,6 +122,11 @@ router.get("/", requireAuth, async (req, res) => {
     })),
     identityDocs: docsRows,
     letterheadPrints: letterheadRows,
+    permissions: permissionsRows.map((p) => ({
+      ...p,
+      createdAt: p.createdAt.toISOString(),
+      deletedAt: p.deletedAt?.toISOString() ?? null,
+    })),
   });
 });
 

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth, requireAdminOrPerm } from "../middleware/auth";
+import { requireAuth, requireAdminOrPerm, requirePortalPerm, hasUserPortalPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import {
   computeRentalCost,
@@ -259,7 +259,7 @@ router.get("/:id", requireAuth, async (req, res) => {
   });
 });
 
-router.post("/", requireAuth, async (req, res) => {
+router.post("/", requireAuth, requirePortalPerm("user-portal-booking"), async (req, res) => {
   const data = createRentalSchema.parse(req.body);
   if (!data.liveSelfieUrl || !data.liveSelfieUrl.trim()) {
     throw new AppError(
@@ -623,7 +623,7 @@ router.patch("/:id/admin-kyc", requireAuth, requireAdminOrPerm("requests-ekyc-ac
   res.json({ request: serializeRentalRequest(updated) });
 });
 
-router.post("/:id/resubmit-kyc", requireAuth, async (req, res) => {
+router.post("/:id/resubmit-kyc", requireAuth, requirePortalPerm("user-portal-rentals", "user-portal-booking"), async (req, res) => {
   const id = String(req.params.id);
   const body = z
     .object({
@@ -727,6 +727,9 @@ router.patch("/:id/need-info", requireAuth, async (req, res) => {
   if (existing.item.ownerId !== req.user!.id && !isStaffAuthorized) {
     throw new AppError("Only the item lender or authorized RentZ staff can request more info.", 403);
   }
+  if (!isStaffAuthorized && existing.item.ownerId === req.user!.id && !hasUserPortalPerm(req.user!, "lender-portal-dashboard")) {
+    throw new AppError("Lender dashboard actions are currently restricted for your role.", 403);
+  }
 
   const prevReview = (existing.adminKycReview as Record<string, unknown> | null) || {};
   const reviewerName = `${req.user!.firstName} ${req.user!.lastName}`.trim() || req.user!.email;
@@ -788,6 +791,9 @@ router.patch("/:id/review", requireAuth, async (req, res) => {
   if (existing.item.ownerId !== req.user!.id && !isStaffAuthorized) {
     throw new AppError("Only the item owner or admin can review this request", 403);
   }
+  if (!isStaffAuthorized && existing.item.ownerId === req.user!.id && !hasUserPortalPerm(req.user!, "lender-portal-dashboard")) {
+    throw new AppError("Lender dashboard actions are currently restricted for your role.", 403);
+  }
 
   const currentFinancials = existing.financials as Record<string, number>;
   const updatedFee =
@@ -828,7 +834,7 @@ router.patch("/:id/review", requireAuth, async (req, res) => {
   res.json({ request: serializeRentalRequest(updated) });
 });
 
-router.post("/:id/sign-and-pay", requireAuth, async (req, res) => {
+router.post("/:id/sign-and-pay", requireAuth, requirePortalPerm("user-portal-booking", "user-portal-rentals"), async (req, res) => {
   const id = String(req.params.id);
   const { signature, paymentId, method, signatureImage, orderId, razorpaySignature } = z
     .object({
@@ -928,7 +934,7 @@ router.post("/:id/sign-and-pay", requireAuth, async (req, res) => {
   res.json({ request: serializeRentalRequest(updated) });
 });
 
-router.post("/:id/request-return", requireAuth, async (req, res) => {
+router.post("/:id/request-return", requireAuth, requirePortalPerm("user-portal-rentals"), async (req, res) => {
   const id = String(req.params.id);
   const { returnMode, returnAddress } = z
     .object({
@@ -1009,6 +1015,9 @@ router.post("/:id/reject-return", requireAuth, async (req, res) => {
   }
   if (existing.item.ownerId !== req.user!.id && req.user!.role !== "admin") {
     throw new AppError("Only the item owner or admin can reject a return request", 403);
+  }
+  if (req.user!.role !== "admin" && !hasUserPortalPerm(req.user!, "lender-portal-dashboard")) {
+    throw new AppError("Lender dashboard actions are currently restricted for your role.", 403);
   }
 
   const existingReturn = (existing.returnDetails as Record<string, unknown> | null) || {};
@@ -1141,6 +1150,9 @@ router.post("/:id/approve-return", requireAuth, async (req, res) => {
   }
   if (existing.item.ownerId !== req.user!.id && req.user!.role !== "admin") {
     throw new AppError("Only the item owner or admin can approve return", 403);
+  }
+  if (req.user!.role !== "admin" && !hasUserPortalPerm(req.user!, "lender-portal-dashboard")) {
+    throw new AppError("Lender dashboard actions are currently restricted for your role.", 403);
   }
 
   const financials = existing.financials as Record<string, number>;

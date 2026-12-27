@@ -6,6 +6,7 @@ import { env } from "../config/env";
 import {
   generateRefreshToken,
   hashRefreshToken,
+  hydrateUserRolePermissions,
   parseDeviceName,
   requireAuth,
   signAccessToken,
@@ -114,6 +115,7 @@ router.post("/login", async (req, res) => {
     throw new AppError("Incorrect password. Please try again or use Forgot Password.", 401);
   }
 
+  await hydrateUserRolePermissions(user);
   const tokens = await createDeviceSession(user, req, deviceName);
   res.json({
     user: serializeUserForClient(user),
@@ -298,6 +300,7 @@ router.post("/google", async (req, res) => {
     throw new AppError("Your account is deactivated. Please contact support.", 403);
   }
 
+  await hydrateUserRolePermissions(user);
   const tokens = await createDeviceSession(user, req, deviceName);
   res.json({
     user: serializeUserForClient(user),
@@ -369,9 +372,10 @@ router.post("/register", async (req, res) => {
   // Fire-and-forget welcome email via Zoho SMTP (if configured in DB)
   sendWelcomeEmail(user.email, `${user.firstName} ${user.lastName}`).catch(() => {});
 
-  const tokens = await createDeviceSession(user, req, data.deviceName);
+  const userWithRole = await hydrateUserRolePermissions(user);
+  const tokens = await createDeviceSession(userWithRole, req, data.deviceName);
   res.status(201).json({
-    user: serializeUserForClient(user),
+    user: serializeUserForClient(userWithRole),
     token: tokens.accessToken,
     ...tokens,
   });
@@ -410,6 +414,7 @@ router.post("/refresh", async (req, res) => {
     },
   });
 
+  await hydrateUserRolePermissions(session.user);
   const accessToken = signAccessToken(session.user, session.id);
 
   res.json({
@@ -586,6 +591,7 @@ router.post("/login-mobile", async (req, res) => {
     throw new AppError("Your account is deactivated. Please contact support.", 403);
   }
 
+  await hydrateUserRolePermissions(user);
   const tokens = await createDeviceSession(user, req, deviceName);
   res.json({
     user: serializeUserForClient(user),

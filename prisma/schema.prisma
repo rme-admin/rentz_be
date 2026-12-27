@@ -293,12 +293,14 @@ model ContactEnquiry {
 }
 
 model RbacPermission {
-  id         String   @id @default(cuid())
-  key        String   @unique
+  id         String    @id @default(cuid())
+  key        String    @unique
   label      String
   pageKey    String?
   apiPattern String?
-  createdAt  DateTime @default(now())
+  deletedAt  DateTime?
+  deletedBy  String?
+  createdAt  DateTime  @default(now())
 
   @@map("rbac_permissions")
 }
@@ -386,4 +388,23 @@ model DraftOrder {
   @@index([userId, updatedAt])
   @@index([expiresAt])
   @@map("draft_orders")
+}
+
+model DatabaseBackupLog {
+  id             String   @id @default(cuid())
+  actionType     String
+  filename       String
+  filePath       String
+  sizeBytes      Int
+  tablesIncluded Json
+  tablesCleared  Json
+  sqlContent     String   @db.LongText
+  summary        Json?
+  createdById    String?
+  createdByEmail String?
+  createdByName  String?
+  createdAt      DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("database_backup_logs")
 }

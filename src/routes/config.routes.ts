@@ -7,6 +7,7 @@ import { sendEmail } from "../services/email.service";
 import { getCashfreeConfigFromDb } from "../services/cashfree.service";
 import { getSmsConfigFromDb, sendSms } from "../services/sms.service";
 import { resolveDeleteAction } from "../utils/deletePolicy";
+import { ensureDefaultPermissions } from "./rbac.routes";
 
 const router = Router();
 
@@ -233,13 +234,29 @@ const DEFAULT_GOOGLE_AUTH_CONFIG = {
 };
 
 router.get("/bootstrap", async (_req, res) => {
-  const [hubs, categories, configs, identityDocs, websitePages] = await Promise.all([
+  await ensureDefaultPermissions();
+  const [hubs, categories, configs, identityDocs, websitePages, portalRoles] = await Promise.all([
     prisma.pickupHub.findMany({ where: { deletedAt: null }, orderBy: { name: "asc" } }),
     prisma.productCategory.findMany({ where: { deletedAt: null }, orderBy: { name: "asc" } }),
     prisma.platformConfig.findMany(),
     prisma.identityDocType.findMany({ where: { deletedAt: null } }),
     prisma.websitePage.findMany(),
+    prisma.rbacRole.findMany({
+      where: { name: { in: ["User", "Lender"] } },
+      select: { name: true, permissions: true },
+    }),
   ]);
+
+  const userPortalRole = portalRoles.find((r) => r.name.trim().toLowerCase() === "user");
+  const lenderPortalRole = portalRoles.find((r) => r.name.trim().toLowerCase() === "lender");
+  const portalRolePermissions = {
+    user: Array.isArray(userPortalRole?.permissions)
+      ? (userPortalRole!.permissions as string[])
+      : [],
+    lender: Array.isArray(lenderPortalRole?.permissions)
+      ? (lenderPortalRole!.permissions as string[])
+      : [],
+  };
 
   const cfgMap = new Map(configs.map((c) => [c.key, c.value]));
   const cashfreeCfg = await getCashfreeConfigFromDb();
@@ -285,6 +302,7 @@ router.get("/bootstrap", async (_req, res) => {
     faqs: cfgMap.get("help_faqs") ?? DEFAULT_FAQS,
     identityDocs,
     websitePages,
+    portalRolePermissions,
   });
 });
 

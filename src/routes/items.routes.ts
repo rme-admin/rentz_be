@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth, requireAdminOrPerm } from "../middleware/auth";
+import { requireAuth, requireAdminOrPerm, hasUserPortalPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeItem } from "../utils/serializers";
 import { slugify } from "../utils/slugify";
@@ -268,6 +268,16 @@ router.get("/:idOrSlug", async (req, res) => {
 });
 
 router.post("/", requireAuth, async (req, res) => {
+  if (
+    req.user!.role !== "admin" &&
+    req.user!.role !== "employee" &&
+    !hasUserPortalPerm(req.user!, "lender-portal-new-item")
+  ) {
+    throw new AppError(
+      "Creating new listings is currently restricted for your role by the administrator.",
+      403
+    );
+  }
   const data = itemInputSchema.parse(req.body);
   const currentOwner = await prisma.user.findUnique({ where: { id: req.user!.id } });
   const isOfficialHubLender = currentOwner?.lenderType === "official_hub";
@@ -365,8 +375,29 @@ router.put("/:id", requireAuth, async (req, res) => {
   if (!existing) {
     throw new AppError("Item not found", 404);
   }
+  if (
+    req.user!.role !== "admin" &&
+    req.user!.role !== "employee" &&
+    existing.ownerId === req.user!.id &&
+    !hasUserPortalPerm(req.user!, "lender-portal-edit-item")
+  ) {
+    throw new AppError(
+      "Deleting listings is currently restricted for your role by the administrator.",
+      403
+    );
+  }
   if (existing.ownerId !== req.user!.id && req.user!.role !== "admin") {
     throw new AppError("Not authorized to update this item", 403);
+  }
+  if (
+    req.user!.role !== "admin" &&
+    req.user!.role !== "employee" &&
+    !hasUserPortalPerm(req.user!, "lender-portal-edit-item")
+  ) {
+    throw new AppError(
+      "Editing listings is currently restricted for your role by the administrator.",
+      403
+    );
   }
 
   const data = itemInputSchema.partial().parse(req.body);
@@ -489,6 +520,17 @@ router.delete("/:id", requireAuth, async (req, res) => {
   const existing = await prisma.item.findUnique({ where: { id } });
   if (!existing) {
     throw new AppError("Item not found", 404);
+  }
+  if (
+    req.user!.role !== "admin" &&
+    req.user!.role !== "employee" &&
+    existing.ownerId === req.user!.id &&
+    !hasUserPortalPerm(req.user!, "lender-portal-edit-item")
+  ) {
+    throw new AppError(
+      "Deleting listings is currently restricted for your role by the administrator.",
+      403
+    );
   }
 
   const mode = resolveDeleteAction({

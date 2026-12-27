@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, requirePortalPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeItem } from "../utils/serializers";
 
@@ -67,7 +67,7 @@ router.get("/", requireAuth, async (req, res) => {
   res.json({ wishlist: entries.map(serializeWishlistEntry) });
 });
 
-router.post("/", requireAuth, async (req, res) => {
+router.post("/", requireAuth, requirePortalPerm("user-portal-wishlist"), async (req, res) => {
   const data = wishlistUpsertSchema.parse(req.body);
 
   const item = await prisma.item.findUnique({ where: { id: data.itemId } });
@@ -122,7 +122,7 @@ router.post("/", requireAuth, async (req, res) => {
   res.status(201).json({ wishlistItem: serializeWishlistEntry(entry) });
 });
 
-router.patch("/:itemId", requireAuth, async (req, res) => {
+router.patch("/:itemId", requireAuth, requirePortalPerm("user-portal-wishlist"), async (req, res) => {
   const itemId = String(req.params.itemId);
   const data = wishlistPatchSchema.parse(req.body);
 
@@ -169,7 +169,7 @@ router.patch("/:itemId", requireAuth, async (req, res) => {
   res.json({ wishlistItem: serializeWishlistEntry(updated) });
 });
 
-router.delete("/:itemId", requireAuth, async (req, res) => {
+router.delete("/:itemId", requireAuth, requirePortalPerm("user-portal-wishlist"), async (req, res) => {
   const itemId = String(req.params.itemId);
   await prisma.wishlistItem.deleteMany({
     where: { userId: req.user!.id, itemId },
@@ -177,7 +177,7 @@ router.delete("/:itemId", requireAuth, async (req, res) => {
   res.json({ success: true });
 });
 
-router.delete("/", requireAuth, async (req, res) => {
+router.delete("/", requireAuth, requirePortalPerm("user-portal-wishlist"), async (req, res) => {
   await prisma.wishlistItem.deleteMany({
     where: { userId: req.user!.id },
   });

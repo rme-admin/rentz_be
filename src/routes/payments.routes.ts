@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth } from "../middleware/auth";
+import { requireAuth, requirePortalPerm } from "../middleware/auth";
 import {
   createRazorpayOrder,
   getRazorpayConfigFromDb,
@@ -21,7 +21,7 @@ router.get("/config-public", async (_req, res) => {
   });
 });
 
-router.post("/create-order", requireAuth, async (req, res) => {
+router.post("/create-order", requireAuth, requirePortalPerm("user-portal-booking", "user-portal-rentals"), async (req, res) => {
   const { receipt } = z
     .object({
       amount: z.number().positive().optional(),
@@ -60,7 +60,7 @@ router.post("/create-order", requireAuth, async (req, res) => {
   });
 });
 
-router.post("/verify", requireAuth, async (req, res) => {
+router.post("/verify", requireAuth, requirePortalPerm("user-portal-booking", "user-portal-rentals"), async (req, res) => {
   const { orderId, paymentId, signature } = z
     .object({
       orderId: z.string().min(1),
