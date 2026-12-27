@@ -5,6 +5,7 @@ import { requireAuth, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import { serializeItem } from "../utils/serializers";
 import { slugify } from "../utils/slugify";
+import { resolveDeleteAction } from "../utils/deletePolicy";
 
 const router = Router();
 
@@ -16,11 +17,13 @@ const itemInputSchema = z.object({
   description: z.string().min(1),
   images: z.array(z.string()).optional().default([]),
   rates: z.object({
+    hourly: z.number().nonnegative().optional().default(0),
     daily: z.number().nonnegative(),
     weekly: z.number().nonnegative(),
     monthly: z.number().nonnegative(),
     enabledTiers: z
       .object({
+        hourly: z.boolean().optional().default(false),
         daily: z.boolean(),
         weekly: z.boolean(),
         monthly: z.boolean(),
@@ -60,7 +63,7 @@ const itemInputSchema = z.object({
 router.get("/", async (req, res) => {
   const { status, category, search, hubId, ownerId, featured, page, limit, sort } = req.query;
 
-  const where: Record<string, unknown> = {};
+  const where: Record<string, unknown> = { deletedAt: null };
 
   if (status && status !== "all") {
     where.status = String(status);
@@ -69,7 +72,20 @@ router.get("/", async (req, res) => {
   }
 
   if (category && category !== "All Items") {
-    where.category = String(category);
+    const catName = String(category).trim();
+    const matchedCat = await prisma.productCategory.findFirst({
+      where: { name: catName },
+    });
+    if (matchedCat) {
+      const subCats = await prisma.productCategory.findMany({
+        where: { parentId: matchedCat.id, isActive: true, deletedAt: null },
+        select: { name: true },
+      });
+      const names = Array.from(new Set([matchedCat.name, ...subCats.map((s) => s.name)]));
+      where.category = { in: names };
+    } else {
+      where.category = catName;
+    }
   }
 
   if (ownerId) {
@@ -235,6 +251,7 @@ router.get("/:idOrSlug", async (req, res) => {
   const { idOrSlug } = req.params;
   const item = await prisma.item.findFirst({
     where: {
+      deletedAt: null,
       OR: [{ id: idOrSlug }, { slug: idOrSlug }],
     },
     include: {
@@ -273,8 +290,32 @@ router.post("/", requireAuth, async (req, res) => {
     data.pickupHubIds ??
     (data.pickupHubs ? data.pickupHubs.map((h) => h.id) : []);
 
+  const assignedHubIds = Array.isArray(currentOwner?.assignedHubIds)
+    ? (currentOwner!.assignedHubIds as string[])
+    : [];
+  if (req.user!.role !== "admin" && assignedHubIds.length > 0 && hubIds.length > 0) {
+    const unauthorized = hubIds.find((hid) => !assignedHubIds.includes(hid));
+    if (unauthorized) {
+      throw new AppError(
+        "You can only list items inside your assigned service zone(s)/hub(s).",
+        403
+      );
+    }
+  }
+
+  const policyRow = await prisma.platformConfig.findUnique({
+    where: { key: "lender_policy_config" },
+  });
+  const requireApproval =
+    (policyRow?.value as { requireLenderListingApproval?: boolean } | undefined)
+      ?.requireLenderListingApproval !== false;
+
   const itemStatus =
-    data.status ?? (req.user!.role === "admin" ? "active" : "pending_approval");
+    req.user!.role === "admin"
+      ? data.status ?? "active"
+      : requireApproval
+      ? "pending_approval"
+      : "active";
 
   const created = await prisma.item.create({
     data: {
@@ -348,6 +389,41 @@ router.put("/:id", requireAuth, async (req, res) => {
     data.pickupHubIds ??
     (data.pickupHubs ? data.pickupHubs.map((h) => h.id) : undefined);
 
+  if (req.user!.role !== "admin" && hubIds && hubIds.length > 0) {
+    const ownerRec = await prisma.user.findUnique({ where: { id: existing.ownerId } });
+    const assignedHubIds = Array.isArray(ownerRec?.assignedHubIds)
+      ? (ownerRec!.assignedHubIds as string[])
+      : [];
+    if (assignedHubIds.length > 0) {
+      const unauthorized = hubIds.find((hid) => !assignedHubIds.includes(hid));
+      if (unauthorized) {
+        throw new AppError(
+          "You can only assign items to your authorized service zone(s)/hub(s).",
+          403
+        );
+      }
+    }
+  }
+
+  if (
+    req.user!.role !== "admin" &&
+    data.status === "active" &&
+    (existing.status === "pending_approval" || existing.status === "rejected")
+  ) {
+    const policyRow = await prisma.platformConfig.findUnique({
+      where: { key: "lender_policy_config" },
+    });
+    const requireApproval =
+      (policyRow?.value as { requireLenderListingApproval?: boolean } | undefined)
+        ?.requireLenderListingApproval !== false;
+    if (requireApproval) {
+      throw new AppError(
+        "Admin approval is required before this listing can become active.",
+        403
+      );
+    }
+  }
+
   const updated = await prisma.$transaction(async (tx) => {
     if (hubIds !== undefined) {
       await tx.itemPickupHub.deleteMany({ where: { itemId: id } });
@@ -414,12 +490,53 @@ router.delete("/:id", requireAuth, async (req, res) => {
   if (!existing) {
     throw new AppError("Item not found", 404);
   }
-  if (existing.ownerId !== req.user!.id && req.user!.role !== "admin") {
-    throw new AppError("Not authorized to delete this item", 403);
+
+  const mode = resolveDeleteAction({
+    user: req.user!,
+    requestedMode: req.query.mode,
+    softPermKeys: ["items-delete"],
+    hardPermKeys: ["items-hard-delete"],
+    allowOwnerBypass: true,
+    isOwner: existing.ownerId === req.user!.id,
+  });
+
+  if (mode === "hard") {
+    await prisma.item.delete({ where: { id } });
+    res.json({ success: true, mode: "hard" });
+    return;
   }
 
-  await prisma.item.delete({ where: { id } });
-  res.json({ success: true });
+  const updated = await prisma.item.update({
+    where: { id },
+    data: {
+      deletedAt: new Date(),
+      deletedBy: req.user!.email,
+      status: "inactive",
+    },
+    include: {
+      owner: true,
+      pickupHubs: { include: { hub: true } },
+    },
+  });
+  res.json({ success: true, mode: "soft", item: serializeItem(updated) });
 });
+
+router.post(
+  "/:id/restore",
+  requireAuth,
+  requireAdminOrPerm("items-restore", "items-hard-delete"),
+  async (req, res) => {
+    const id = String(req.params.id);
+    const updated = await prisma.item.update({
+      where: { id },
+      data: { deletedAt: null, deletedBy: null, status: "active" },
+      include: {
+        owner: true,
+        pickupHubs: { include: { hub: true } },
+      },
+    });
+    res.json({ item: serializeItem(updated) });
+  }
+);
 
 export default router;

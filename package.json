@@ -8,7 +8,8 @@
     "start": "node dist/src/server.js",
     "prisma:generate": "npx prisma generate",
     "prisma:push": "npx prisma db push",
-    "prisma:seed": "tsx prisma/seed.ts"
+    "prisma:seed": "tsx prisma/seed.ts",
+    "db:reset-clean": "tsx scripts/selective-reset.ts"
   },
   "keywords": [],
   "author": "",

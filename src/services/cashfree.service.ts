@@ -8,7 +8,7 @@ export interface CashfreeDbConfig {
   lenderEkycMode: "manual" | "automatic";
   highValueThreshold: number; // Default ₹5000
   ekycExpiryDays: number; // Default 365
-  extensionDeadlineHours: number; // Default 36
+  extensionDeadlineHours: number; // Default 32
 }
 
 export const DEFAULT_CASHFREE_CONFIG: CashfreeDbConfig = {
@@ -19,7 +19,7 @@ export const DEFAULT_CASHFREE_CONFIG: CashfreeDbConfig = {
   lenderEkycMode: "manual",
   highValueThreshold: 5000,
   ekycExpiryDays: 365,
-  extensionDeadlineHours: 36,
+  extensionDeadlineHours: 32,
 };
 
 export async function getCashfreeConfigFromDb(): Promise<CashfreeDbConfig> {
@@ -45,7 +45,7 @@ export async function getCashfreeConfigFromDb(): Promise<CashfreeDbConfig> {
     extensionDeadlineHours:
       typeof val.extensionDeadlineHours === "number" && val.extensionDeadlineHours > 0
         ? val.extensionDeadlineHours
-        : 36,
+        : 32,
   };
 }
 

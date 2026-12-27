@@ -4,7 +4,12 @@ import { z } from "zod";
 import { prisma } from "../config/prisma";
 import { requireAuth, requireRole, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
-import { serializeUser } from "../utils/serializers";
+import {
+  getEkycMaskRulesFromDb,
+  serializeUser,
+  serializeUserWithOptions,
+  ViewerRoleType,
+} from "../utils/serializers";
 import { SubmittedDocSummary, validateAgainstEkycSetup } from "../utils/ekycValidation";
 import { sendRegistrationAndSetPasswordNotice } from "../services/onboarding.service";
 
@@ -43,7 +48,17 @@ router.get(
       include: { rbacRole: true },
       orderBy: { createdAt: "desc" },
     });
-    res.json({ users: users.map(serializeUser) });
+    const viewerRole: ViewerRoleType = req.user!.role === "admin" ? "admin" : "employee";
+    if (viewerRole === "admin") {
+      res.json({ users: users.map(serializeUser) });
+      return;
+    }
+    const maskRules = await getEkycMaskRulesFromDb();
+    res.json({
+      users: users.map((u) =>
+        serializeUserWithOptions(u, { viewerRole, maskRules })
+      ),
+    });
   }
 );
 
@@ -56,7 +71,10 @@ router.get("/:id", requireAuth, async (req, res) => {
   if (!user || (user.deletedAt && !canViewOrHardDelete(req.user!))) {
     throw new AppError("User not found", 404);
   }
-  res.json({ user: serializeUser(user) });
+  const viewerRole: ViewerRoleType =
+    req.user!.role === "admin" ? "admin" : req.user!.role === "employee" ? "employee" : "user";
+  const maskRules = viewerRole === "admin" ? undefined : await getEkycMaskRulesFromDb();
+  res.json({ user: serializeUserWithOptions(user, { viewerRole, maskRules }) });
 });
 
 router.post("/", requireAuth, requireAdminOrPerm("users-add", "providers-add"), async (req, res) => {
@@ -141,7 +159,10 @@ router.put("/:id", requireAuth, async (req, res) => {
     include: { rbacRole: true },
   });
 
-  res.json({ user: serializeUser(updated) });
+  const viewerRole: ViewerRoleType =
+    req.user!.role === "admin" ? "admin" : req.user!.role === "employee" ? "employee" : "user";
+  const maskRules = viewerRole === "admin" ? undefined : await getEkycMaskRulesFromDb();
+  res.json({ user: serializeUserWithOptions(updated, { viewerRole, maskRules }) });
 });
 
 router.delete("/:id", requireAuth, requireAdminOrPerm("users-delete", "users-hard-delete"), async (req, res) => {
@@ -235,7 +256,11 @@ router.post("/:id/request-rekyc", requireAuth, requireAdminOrPerm("users-status"
   const [, updated] = await prisma.$transaction([
     prisma.ekycRecord.updateMany({
       where: { userId: id, isActive: true },
-      data: { isActive: false, archivedAt: now },
+      data: {
+        status: "REVOKED",
+        isActive: false,
+        archivedAt: now,
+      },
     }),
     prisma.user.update({
       where: { id },
@@ -433,6 +458,43 @@ router.patch("/:id/kyc/review", requireAuth, requireAdminOrPerm("requests-provid
   });
 
   res.json({ user: serializeUser(updated) });
+});
+
+router.get("/me/addresses", requireAuth, async (req, res) => {
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.id },
+    select: { savedAddresses: true },
+  });
+  res.json({
+    savedAddresses: Array.isArray(user?.savedAddresses) ? user!.savedAddresses : [],
+  });
+});
+
+router.put("/me/addresses", requireAuth, async (req, res) => {
+  const { savedAddresses } = z
+    .object({
+      savedAddresses: z.array(
+        z.object({
+          id: z.string().min(1),
+          label: z.string().min(1),
+          address: z.string().min(1),
+          landmark: z.string().optional().default(""),
+          lat: z.number(),
+          lng: z.number(),
+        })
+      ),
+    })
+    .parse(req.body);
+
+  const updated = await prisma.user.update({
+    where: { id: req.user!.id },
+    data: { savedAddresses },
+    include: { rbacRole: true },
+  });
+  const viewerRole: ViewerRoleType =
+    req.user!.role === "admin" ? "admin" : req.user!.role === "employee" ? "employee" : "user";
+  const maskRules = viewerRole === "admin" ? undefined : await getEkycMaskRulesFromDb();
+  res.json({ user: serializeUserWithOptions(updated, { viewerRole, maskRules }), savedAddresses });
 });
 
 export default router;

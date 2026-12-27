@@ -11,7 +11,7 @@ import {
   signAccessToken,
 } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
-import { serializeUser } from "../utils/serializers";
+import { getEkycMaskRulesFromDb, serializeUserForClient } from "../utils/serializers";
 import {
   sendPasswordResetEmail,
   sendVerificationOtpEmail,
@@ -116,7 +116,7 @@ router.post("/login", async (req, res) => {
 
   const tokens = await createDeviceSession(user, req, deviceName);
   res.json({
-    user: serializeUser(user),
+    user: serializeUserForClient(user),
     token: tokens.accessToken,
     ...tokens,
   });
@@ -151,7 +151,7 @@ router.post("/emp-login", async (req, res) => {
 
   const tokens = await createDeviceSession(user, req, deviceName);
   res.json({
-    user: serializeUser(user),
+    user: serializeUserForClient(user),
     token: tokens.accessToken,
     ...tokens,
   });
@@ -300,7 +300,7 @@ router.post("/google", async (req, res) => {
 
   const tokens = await createDeviceSession(user, req, deviceName);
   res.json({
-    user: serializeUser(user),
+    user: serializeUserForClient(user),
     token: tokens.accessToken,
     ...tokens,
   });
@@ -371,7 +371,7 @@ router.post("/register", async (req, res) => {
 
   const tokens = await createDeviceSession(user, req, data.deviceName);
   res.status(201).json({
-    user: serializeUser(user),
+    user: serializeUserForClient(user),
     token: tokens.accessToken,
     ...tokens,
   });
@@ -413,7 +413,7 @@ router.post("/refresh", async (req, res) => {
   const accessToken = signAccessToken(session.user, session.id);
 
   res.json({
-    user: serializeUser(session.user),
+    user: serializeUserForClient(session.user),
     token: accessToken,
     accessToken,
     refreshToken: newRefreshToken,
@@ -588,7 +588,7 @@ router.post("/login-mobile", async (req, res) => {
 
   const tokens = await createDeviceSession(user, req, deviceName);
   res.json({
-    user: serializeUser(user),
+    user: serializeUserForClient(user),
     token: tokens.accessToken,
     needsEmailOnboarding: !user.firstName || user.email.endsWith("@phone.rentz.local"),
     ...tokens,
@@ -739,8 +739,9 @@ router.post("/set-password", async (req, res) => {
   });
 });
 
-router.get("/me", requireAuth, (req, res) => {
-  res.json({ user: serializeUser(req.user!), sessionId: req.sessionId });
+router.get("/me", requireAuth, async (req, res) => {
+  const maskRules = await getEkycMaskRulesFromDb();
+  res.json({ user: serializeUserForClient(req.user!, maskRules), sessionId: req.sessionId });
 });
 
 export default router;

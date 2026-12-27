@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { prisma } from "../config/prisma";
 import { requireAuth } from "../middleware/auth";
 import {
   createRazorpayOrder,
@@ -21,15 +22,42 @@ router.get("/config-public", async (_req, res) => {
 });
 
 router.post("/create-order", requireAuth, async (req, res) => {
-  const { amount, receipt } = z
+  const { receipt } = z
     .object({
-      amount: z.number().positive(),
+      amount: z.number().positive().optional(),
       receipt: z.string().min(1),
     })
     .parse(req.body);
 
-  const order = await createRazorpayOrder(amount, receipt);
-  res.json(order);
+  // Authoritatively look up booking in PostgreSQL so client cannot tamper with payment amount
+  const rental = await prisma.rentalRequest.findUnique({
+    where: { id: receipt },
+  });
+  if (!rental) {
+    throw new AppError("Booking not found for payment", 404);
+  }
+  if (rental.renterId !== req.user!.id && req.user!.role !== "admin") {
+    throw new AppError("Not authorized to initiate payment for this booking", 403);
+  }
+  if (rental.status !== "APPROVED_AWAITING_PAYMENT") {
+    throw new AppError("This booking is not currently awaiting payment.", 400);
+  }
+
+  const fin = rental.financials as Record<string, number>;
+  const authoritativeAmount =
+    (fin.safetyDeposit || 0) +
+    (rental.finalizedDeliveryFee ?? fin.deliveryFee ?? 0) +
+    (fin.platformFee || 0);
+
+  if (authoritativeAmount <= 0) {
+    throw new AppError("Computed payable amount must be positive", 400);
+  }
+
+  const order = await createRazorpayOrder(authoritativeAmount, receipt);
+  res.json({
+    ...order,
+    authoritativeAmount,
+  });
 });
 
 router.post("/verify", requireAuth, async (req, res) => {

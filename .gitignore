@@ -2,6 +2,9 @@ node_modules
 dist
 .env
 /generated/prisma
+backups/
+.DS_Store
+**/.DS_Store
 public/uploads/*
 !public/uploads/.gitkeep
 public/products/*

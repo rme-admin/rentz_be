@@ -1,0 +1,16 @@
+Cron job pending
+Rental basis (monthly, daily, weekly) issue; also add the option to hourly rental, in some case we. might be needing it; only show the rental basis which are actually added during the listing, remaining shuld be hidden.
+independedent lender registration is missing. so what happens is, it is not like the user has to register first and then only he can be lender, it is like the process of lender registration is separate; even if he is a user, he has to fill the lender registration form and submit it, then only he get the account access, until then what he can see is just the onboarding page.
+the list pages need auto refresh.
+lender need to be assigned to particular zone/set of zones where he can operate. it is not like he can add items in any zone or location.
+When the manual ekyc is active, the cashfree ekyc related everything need to be hidden. 
+in the lender panel without any validation all the items that are listing in the site are shown to all the registered lenders that need to be corrected; 
+since we are planing to have the lender registration as a separate flow, keep the lender users in separate flow and for login and any details you keep the separate api.
+only items from particular lender should be visible to that lender; thats why we are having logins; and in the admin panel we need the option to mark whether the items added by lender need to have admin approval before moving to the active or not; like lender adds the listing, and it becomes pending approval, then admin moves to the approved so the item becomes actively visible to the user;
+delivery address ned to be from cliked from map (selected from map);  and landmark and all thing can be filled by the user if needed; user can setup multiple delivery locations in profile and in the checkout he can also select location from thtere, neveer auto fill the delivery address, and when clicking next if the location is filled or not that we need to check.
+once the item is added to the listing currently there is no option to edit the required documents, correct this.
+and the option to edit the technical specification is not there, we have to delete and add new there; correct this; and by default there are 2 or 3 entries correct it. there shouldnt be any default hardcoded entries anywhere in the webiste; wherever it is there delete it.
+the approve the admin provides it to move the request from queue to lender for accept; so agian if the item is of low cost then automatically it goes to the lender for acceptance.
+check if the approval flow is correct or not, because i tested it in both lender and admin flow the accept or approve is not taking place; that is the patch api is not working.
+
+

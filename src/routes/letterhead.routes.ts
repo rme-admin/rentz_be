@@ -2,6 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
 import { requireAuth, requireAdminOrPerm } from "../middleware/auth";
+import { resolveDeleteAction } from "../utils/deletePolicy";
 
 const router = Router();
 
@@ -11,6 +12,7 @@ router.get(
   requireAdminOrPerm("templates-letterhead", "master-pages", "master-docs"),
   async (_req, res) => {
     const prints = await prisma.letterheadPrint.findMany({
+      where: { deletedAt: null },
       orderBy: { printedAt: "desc" },
       take: 100,
     });
@@ -68,11 +70,44 @@ router.post(
 router.delete(
   "/:id",
   requireAuth,
-  requireAdminOrPerm("templates-letterhead", "master-pages"),
+  requireAdminOrPerm(
+    "templates-letterhead",
+    "master-pages",
+    "letterhead-soft-delete",
+    "letterhead-hard-delete"
+  ),
   async (req, res) => {
     const id = String(req.params.id);
-    await prisma.letterheadPrint.delete({ where: { id } });
-    res.json({ success: true });
+    const mode = resolveDeleteAction({
+      user: req.user!,
+      requestedMode: req.query.mode,
+      softPermKeys: ["letterhead-soft-delete", "templates-letterhead", "master-pages"],
+      hardPermKeys: ["letterhead-hard-delete"],
+    });
+    if (mode === "hard") {
+      await prisma.letterheadPrint.delete({ where: { id } });
+      res.json({ success: true, mode: "hard" });
+      return;
+    }
+    const print = await prisma.letterheadPrint.update({
+      where: { id },
+      data: { deletedAt: new Date(), deletedBy: req.user!.email },
+    });
+    res.json({ success: true, mode: "soft", print });
+  }
+);
+
+router.post(
+  "/:id/restore",
+  requireAuth,
+  requireAdminOrPerm("letterhead-restore", "letterhead-hard-delete"),
+  async (req, res) => {
+    const id = String(req.params.id);
+    const print = await prisma.letterheadPrint.update({
+      where: { id },
+      data: { deletedAt: null, deletedBy: null },
+    });
+    res.json({ print });
   }
 );
 

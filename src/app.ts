@@ -23,6 +23,9 @@ import ekycRoutes from "./routes/ekyc.routes";
 import rbacRoutes from "./routes/rbac.routes";
 import letterheadRoutes from "./routes/letterhead.routes";
 import draftsRoutes from "./routes/drafts.routes";
+import lenderRoutes from "./routes/lender.routes";
+import cronRoutes from "./routes/cron.routes";
+import trashRoutes from "./routes/trash.routes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -44,6 +47,7 @@ if (!env.ON_APPSAIL) {
   app.use(
     cors({
       origin: env.CORS_ORIGIN.split(",").map((s) => s.trim()),
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       credentials: true,
     })
   );
@@ -77,6 +81,9 @@ app.use("/api/ekyc", ekycRoutes);
 app.use("/api/rbac", rbacRoutes);
 app.use("/api/letterhead", letterheadRoutes);
 app.use("/api/drafts", draftsRoutes);
+app.use("/api/lender", lenderRoutes);
+app.use("/api/cron", cronRoutes);
+app.use("/api/trash", trashRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({ error: "Route not found" });

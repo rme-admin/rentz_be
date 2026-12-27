@@ -6,6 +6,7 @@ import { requireAuth, requireRole, requireAdminOrPerm } from "../middleware/auth
 import { sendEmail } from "../services/email.service";
 import { getCashfreeConfigFromDb } from "../services/cashfree.service";
 import { getSmsConfigFromDb, sendSms } from "../services/sms.service";
+import { resolveDeleteAction } from "../utils/deletePolicy";
 
 const router = Router();
 
@@ -84,6 +85,10 @@ const DEFAULT_EKYC_SETUP_CUSTOMER = {
           minLength: 12,
           maxLength: 12,
           charPattern: "999999999999",
+          maskForUser: true,
+          maskForEmployee: false,
+          maskFirstChars: 8,
+          maskLastChars: 0,
         },
         {
           id: "dob",
@@ -110,6 +115,10 @@ const DEFAULT_EKYC_SETUP_CUSTOMER = {
           minLength: 10,
           maxLength: 10,
           charPattern: "AAAAA9999A",
+          maskForUser: true,
+          maskForEmployee: false,
+          maskFirstChars: 0,
+          maskLastChars: 5,
         },
       ],
     },
@@ -134,6 +143,10 @@ const DEFAULT_EKYC_SETUP_LENDER = {
           minLength: 12,
           maxLength: 12,
           charPattern: "999999999999",
+          maskForUser: true,
+          maskForEmployee: false,
+          maskFirstChars: 8,
+          maskLastChars: 0,
         },
       ],
     },
@@ -153,6 +166,10 @@ const DEFAULT_EKYC_SETUP_LENDER = {
           minLength: 10,
           maxLength: 10,
           charPattern: "AAAAA9999A",
+          maskForUser: true,
+          maskForEmployee: false,
+          maskFirstChars: 0,
+          maskLastChars: 5,
         },
       ],
     },
@@ -217,10 +234,10 @@ const DEFAULT_GOOGLE_AUTH_CONFIG = {
 
 router.get("/bootstrap", async (_req, res) => {
   const [hubs, categories, configs, identityDocs, websitePages] = await Promise.all([
-    prisma.pickupHub.findMany({ orderBy: { name: "asc" } }),
-    prisma.productCategory.findMany({ orderBy: { name: "asc" } }),
+    prisma.pickupHub.findMany({ where: { deletedAt: null }, orderBy: { name: "asc" } }),
+    prisma.productCategory.findMany({ where: { deletedAt: null }, orderBy: { name: "asc" } }),
     prisma.platformConfig.findMany(),
-    prisma.identityDocType.findMany(),
+    prisma.identityDocType.findMany({ where: { deletedAt: null } }),
     prisma.websitePage.findMany(),
   ]);
 
@@ -349,7 +366,7 @@ router.put("/razorpay", requireAuth, requireAdminOrPerm("master-razorpay-edit", 
 });
 
 router.get("/identity-docs", async (_req, res) => {
-  const identityDocs = await prisma.identityDocType.findMany();
+  const identityDocs = await prisma.identityDocType.findMany({ where: { deletedAt: null } });
   res.json({ identityDocs });
 });
 
@@ -387,10 +404,33 @@ router.put("/identity-docs/:id", requireAuth, requireAdminOrPerm("master-docs-ed
   res.json({ identityDoc: doc });
 });
 
-router.delete("/identity-docs/:id", requireAuth, requireAdminOrPerm("master-docs-edit", "master-docs"), async (req, res) => {
+router.delete("/identity-docs/:id", requireAuth, requireAdminOrPerm("docs-soft-delete", "docs-hard-delete", "master-docs-edit", "master-docs"), async (req, res) => {
   const id = String(req.params.id);
-  await prisma.identityDocType.delete({ where: { id } });
-  res.json({ success: true });
+  const mode = resolveDeleteAction({
+    user: req.user!,
+    requestedMode: req.query.mode,
+    softPermKeys: ["docs-soft-delete", "master-docs-edit", "master-docs"],
+    hardPermKeys: ["docs-hard-delete"],
+  });
+
+  if (mode === "hard") {
+    await prisma.identityDocType.delete({ where: { id } });
+  } else {
+    await prisma.identityDocType.update({
+      where: { id },
+      data: { deletedAt: new Date(), deletedBy: req.user!.id },
+    });
+  }
+  res.json({ success: true, mode });
+});
+
+router.post("/identity-docs/:id/restore", requireAuth, requireAdminOrPerm("docs-restore", "docs-hard-delete"), async (req, res) => {
+  const id = String(req.params.id);
+  const identityDoc = await prisma.identityDocType.update({
+    where: { id },
+    data: { deletedAt: null, deletedBy: null },
+  });
+  res.json({ success: true, identityDoc });
 });
 
 router.get("/pages", async (_req, res) => {
@@ -670,6 +710,10 @@ const ekycFieldSchema = z.object({
   minLength: z.number().int().nonnegative().optional(),
   maxLength: z.number().int().positive().optional(),
   charPattern: z.string().optional().default(""),
+  maskForUser: z.boolean().optional().default(false),
+  maskForEmployee: z.boolean().optional().default(false),
+  maskFirstChars: z.number().int().nonnegative().optional().default(0),
+  maskLastChars: z.number().int().nonnegative().optional().default(0),
 });
 
 const ekycSetupSchema = z.object({

@@ -3,8 +3,20 @@ import { z } from "zod";
 import { prisma } from "../config/prisma";
 import { requireAuth, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
-import { computeRentalCost, ItemRates } from "../utils/rates";
-import { serializeItem, serializeRentalRequest } from "../utils/serializers";
+import {
+  computeRentalCost,
+  computeEndDateForPlan,
+  computeInclusiveDays,
+  ItemRates,
+} from "../utils/rates";
+import { verifyRazorpaySignature } from "../services/razorpay.service";
+import { resolveDeleteAction } from "../utils/deletePolicy";
+import {
+  getEkycMaskRulesFromDb,
+  serializeItem,
+  serializeRentalRequest,
+  ViewerRoleType,
+} from "../utils/serializers";
 import { sendRentalStatusEmail } from "../services/email.service";
 import { getCashfreeConfigFromDb } from "../services/cashfree.service";
 
@@ -17,7 +29,8 @@ const createRentalSchema = z.object({
     startDate: z.string().min(1),
     endDate: z.string().min(1),
     totalDays: z.number().int().positive(),
-    rateTier: z.enum(["daily", "weekly", "monthly"]),
+    rateTier: z.enum(["hourly", "daily", "weekly", "monthly"]),
+    planCount: z.number().int().positive().optional(),
   }),
   fulfillmentChosen: z.enum(["delivery", "pickup"]),
   deliveryAddress: z.string().optional(),
@@ -34,10 +47,150 @@ const createRentalSchema = z.object({
   liveSelfieUrl: z.string().optional(),
 });
 
+const quoteSchema = z.object({
+  itemId: z.string().min(1),
+  quantity: z.number().int().min(1).default(1),
+  rateTier: z.enum(["hourly", "daily", "weekly", "monthly"]),
+  startDate: z.string().min(1),
+  planCount: z.number().int().min(1).default(1),
+  endDate: z.string().optional(),
+  useManualEndDate: z.boolean().optional().default(false),
+  fulfillmentChosen: z.enum(["delivery", "pickup"]).default("delivery"),
+});
+
+async function calculateServerBookingQuote(params: {
+  item: {
+    id: string;
+    rates: unknown;
+    deliveryFeeRange: unknown;
+    safetyDeposit: number;
+    stock: number;
+    lateFeeDailyPercent: number;
+    lateFeePerDay: number;
+    owner?: { linkedHubId?: string | null; phone?: string | null } | null;
+    pickupHubs?: Array<{ hubId: string; hub: { id: string; name: string; phone: string | null } }>;
+  };
+  quantity: number;
+  rateTier: "hourly" | "daily" | "weekly" | "monthly";
+  startDate: string;
+  planCount: number;
+  endDateInput?: string;
+  useManualEndDate?: boolean;
+  fulfillmentChosen: "delivery" | "pickup";
+}) {
+  const safeQty = Math.max(1, Math.min(params.quantity, Math.max(1, params.item.stock)));
+  const rates = params.item.rates as unknown as ItemRates;
+  const deliveryFeeRange = params.item.deliveryFeeRange as {
+    min: number;
+    max: number;
+    defaultEstimate: number;
+  };
+
+  const resolvedEndDate =
+    params.useManualEndDate && params.endDateInput
+      ? params.endDateInput
+      : computeEndDateForPlan(params.startDate, params.rateTier, params.planCount);
+
+  let durationUnits: number;
+  if (params.rateTier === "hourly") {
+    durationUnits = Math.max(1, params.planCount);
+  } else if (params.rateTier === "daily") {
+    const inclusive = computeInclusiveDays(params.startDate, resolvedEndDate);
+    durationUnits = Math.max(1, inclusive - 1);
+  } else {
+    durationUnits = computeInclusiveDays(params.startDate, resolvedEndDate);
+  }
+
+  const {
+    rateTier: appliedTier,
+    baseRental: unitBaseRental,
+    billingUnits,
+  } = computeRentalCost(rates, durationUnits, params.rateTier, {
+    startDate: params.startDate,
+    endDate: resolvedEndDate,
+    planCount: params.planCount,
+  });
+
+  const baseRental = unitBaseRental * safeQty;
+  const safetyDeposit = params.item.safetyDeposit * safeQty;
+  const estimatedDeliveryFee =
+    params.fulfillmentChosen === "delivery" ? deliveryFeeRange.defaultEstimate : 0;
+
+  const [feeCfgRow, cashfreeCfg] = await Promise.all([
+    prisma.platformConfig.findUnique({ where: { key: "fee_config" } }),
+    getCashfreeConfigFromDb(),
+  ]);
+  const feeCfgVal = (feeCfgRow?.value as { renterConvenienceFee?: number } | null) || {};
+  const platformFee = Math.max(0, Number(feeCfgVal.renterConvenienceFee || 0));
+  const upfrontPayableTotal = safetyDeposit + estimatedDeliveryFee + platformFee;
+
+  let hubName = "";
+  let hubPhone = "";
+  const ownerLinkedHubId = params.item.owner?.linkedHubId;
+  if (ownerLinkedHubId) {
+    const matchedHub =
+      params.item.pickupHubs?.find((ph) => ph.hub.id === ownerLinkedHubId)?.hub ||
+      (await prisma.pickupHub.findUnique({
+        where: { id: ownerLinkedHubId },
+        select: { id: true, name: true, phone: true },
+      }));
+    if (matchedHub) {
+      hubName = matchedHub.name;
+      hubPhone = matchedHub.phone || "";
+    }
+  }
+  if (!hubPhone && params.item.pickupHubs?.[0]?.hub) {
+    hubName = hubName || params.item.pickupHubs[0].hub.name;
+    hubPhone = params.item.pickupHubs[0].hub.phone || "";
+  }
+
+  return {
+    quantity: safeQty,
+    startDate: params.startDate,
+    endDate: resolvedEndDate,
+    totalDays: durationUnits,
+    billingUnits,
+    rateTier: appliedTier,
+    baseRental,
+    safetyDeposit,
+    estimatedDeliveryFee,
+    platformFee,
+    upfrontPayableTotal,
+    extensionDeadlineHours: cashfreeCfg.extensionDeadlineHours || 32,
+    lateFeeDailyPercent: params.item.lateFeeDailyPercent,
+    lateFeePerDay: params.item.lateFeePerDay,
+    hubName,
+    hubPhone,
+  };
+}
+
+// POST /api/rentals/calculate-quote — Server-authoritative duration & price quote
+router.post("/calculate-quote", async (req, res) => {
+  const data = quoteSchema.parse(req.body);
+  const item = await prisma.item.findUnique({
+    where: { id: data.itemId },
+    include: { owner: true, pickupHubs: { include: { hub: true } } },
+  });
+  if (!item) {
+    throw new AppError("Item not found", 404);
+  }
+  const quote = await calculateServerBookingQuote({
+    item,
+    quantity: data.quantity,
+    rateTier: data.rateTier,
+    startDate: data.startDate,
+    planCount: data.planCount,
+    endDateInput: data.endDate,
+    useManualEndDate: data.useManualEndDate,
+    fulfillmentChosen: data.fulfillmentChosen,
+  });
+  res.json({ quote });
+});
+
 router.get("/", requireAuth, async (req, res) => {
   const { scope, status } = req.query;
 
-  const where: Record<string, unknown> = {};
+  const where: Record<string, unknown> = { deletedAt: null };
   if (status) {
     where.status = String(status);
   }
@@ -61,7 +214,18 @@ router.get("/", requireAuth, async (req, res) => {
     orderBy: { createdAt: "desc" },
   });
 
-  res.json({ requests: requests.map(serializeRentalRequest) });
+  const viewerRole: ViewerRoleType =
+    req.user!.role === "admin" ? "admin" : req.user!.role === "employee" ? "employee" : "user";
+  const maskRules = viewerRole === "admin" ? undefined : await getEkycMaskRulesFromDb();
+  res.json({
+    requests: requests.map((r) =>
+      serializeRentalRequest(r, {
+        maskSensitive: viewerRole !== "admin",
+        viewerRole,
+        maskRules,
+      })
+    ),
+  });
 });
 
 router.get("/:id", requireAuth, async (req, res) => {
@@ -71,7 +235,7 @@ router.get("/:id", requireAuth, async (req, res) => {
     include: { renter: true, item: true },
   });
 
-  if (!request) {
+  if (!request || request.deletedAt) {
     throw new AppError("Rental request not found", 404);
   }
 
@@ -83,11 +247,26 @@ router.get("/:id", requireAuth, async (req, res) => {
     throw new AppError("Not authorized to view this rental request", 403);
   }
 
-  res.json({ request: serializeRentalRequest(request) });
+  const viewerRole: ViewerRoleType =
+    req.user!.role === "admin" ? "admin" : req.user!.role === "employee" ? "employee" : "user";
+  const maskRules = viewerRole === "admin" ? undefined : await getEkycMaskRulesFromDb();
+  res.json({
+    request: serializeRentalRequest(request, {
+      maskSensitive: viewerRole !== "admin",
+      viewerRole,
+      maskRules,
+    }),
+  });
 });
 
 router.post("/", requireAuth, async (req, res) => {
   const data = createRentalSchema.parse(req.body);
+  if (!data.liveSelfieUrl || !data.liveSelfieUrl.trim()) {
+    throw new AppError(
+      "Please capture a live front-camera photo before submitting your booking.",
+      400
+    );
+  }
 
   const item = await prisma.item.findUnique({
     where: { id: data.itemId },
@@ -150,7 +329,7 @@ router.post("/", requireAuth, async (req, res) => {
         403
       );
     }
-    if (!ekyc.panVerified) {
+    if (!ekyc.panVerified && !(cashfreeCfg.ekycMode === "manual" && ekyc.status === "VERIFIED" && Boolean(ekyc.panNumber))) {
       throw new AppError(
         `PAN verification is required for rentals valued above ₹${cashfreeCfg.highValueThreshold.toLocaleString("en-IN")}.`,
         403
@@ -158,26 +337,37 @@ router.post("/", requireAuth, async (req, res) => {
     }
   }
 
-  const rates = item.rates as unknown as ItemRates;
   const deliveryFeeRange = item.deliveryFeeRange as {
     min: number;
     max: number;
     defaultEstimate: number;
   };
 
-  const { baseRental: unitBaseRental } = computeRentalCost(rates, data.duration.totalDays);
-  const baseRental = unitBaseRental * data.quantity;
-  const estimatedDeliveryFee =
-    data.fulfillmentChosen === "delivery" ? deliveryFeeRange.defaultEstimate : 0;
-  const safetyDeposit = item.safetyDeposit * data.quantity;
-  // Advance paid upfront = refundable security deposit + delivery fee (rent & late/damage fees are deducted from deposit on return)
-  const totalAdvance = safetyDeposit + estimatedDeliveryFee;
+  // Recompute duration & pricing authoritatively on backend so client price manipulation is impossible
+  const serverQuote = await calculateServerBookingQuote({
+    item,
+    quantity: data.quantity,
+    rateTier: data.duration.rateTier,
+    startDate: data.duration.startDate,
+    planCount: data.duration.planCount || data.duration.totalDays,
+    endDateInput: data.duration.endDate,
+    useManualEndDate: !data.duration.planCount,
+    fulfillmentChosen: data.fulfillmentChosen,
+  });
+
+  const baseRental = serverQuote.baseRental;
+  const estimatedDeliveryFee = serverQuote.estimatedDeliveryFee;
+  const safetyDeposit = serverQuote.safetyDeposit;
+  const platformFee = serverQuote.platformFee;
+  // Upfront payable = Advance Deposit + Delivery Charge + Platform Fee (Rent is deducted from deposit on return)
+  const totalAdvance = serverQuote.upfrontPayableTotal;
 
   const selectedHub =
     data.fulfillmentChosen === "pickup" && data.selectedPickupHubId
       ? item.pickupHubs.find((ph) => ph.hubId === data.selectedPickupHubId)?.hub ?? null
       : null;
 
+  const rates = item.rates as unknown as ItemRates;
   const randomNum = Math.floor(1000 + Math.random() * 9000);
   const requestId = `RZ-2026-${randomNum}`;
   const itemSnapshot = serializeItem(item);
@@ -255,15 +445,22 @@ router.post("/", requireAuth, async (req, res) => {
       selectedPickupHub: selectedHub ? (selectedHub as unknown as object) : undefined,
       deliveryFeeRange,
       finalizedDeliveryFee: estimatedDeliveryFee,
-      duration: data.duration,
+      duration: {
+        startDate: serverQuote.startDate,
+        endDate: serverQuote.endDate,
+        totalDays: serverQuote.totalDays,
+        rateTier: serverQuote.rateTier,
+        ...(data.duration.planCount ? { planCount: data.duration.planCount } : {}),
+      },
       financials: {
         baseRental,
         safetyDeposit,
         deliveryFee: estimatedDeliveryFee,
+        platformFee,
         totalAdvancePaid: totalAdvance,
         lateDays: 0,
         latePenalty: 0,
-        refundAmount: safetyDeposit,
+        refundAmount: Math.max(0, safetyDeposit - baseRental),
         lateInterestRateDisplay: `${item.lateFeeDailyPercent}% / day (₹${item.lateFeePerDay}/day)`,
       },
       status: initialStatus,
@@ -317,7 +514,12 @@ router.post("/", requireAuth, async (req, res) => {
         : "Your rental request has been submitted and forwarded to the lender for approval.",
   }).catch(() => {});
 
-  res.status(201).json({ request: serializeRentalRequest(created) });
+  const serialized = serializeRentalRequest(created);
+  res.status(201).json({
+    request: serialized,
+    requestId: created.id,
+    referenceId: created.id,
+  });
 });
 
 router.patch("/:id/admin-kyc", requireAuth, requireAdminOrPerm("requests-ekyc-action"), async (req, res) => {
@@ -433,10 +635,24 @@ router.post("/:id/resubmit-kyc", requireAuth, async (req, res) => {
             documentUrl: z.string(),
           })
         )
-        .min(1),
+        .default([]),
       liveSelfieUrl: z.string().optional(),
+      additionalDocUrl: z.string().optional(),
+      customerResponseNote: z.string().optional(),
     })
     .parse(req.body);
+
+  if (
+    !body.liveSelfieUrl?.trim() &&
+    !body.additionalDocUrl?.trim() &&
+    !body.customerResponseNote?.trim() &&
+    body.submittedIdProofs.length === 0
+  ) {
+    throw new AppError(
+      "Please capture a new live photo, upload a document, or enter your clarification note.",
+      400
+    );
+  }
 
   const existing = await prisma.rentalRequest.findUnique({ where: { id } });
   if (!existing) throw new AppError("Rental request not found", 404);
@@ -445,19 +661,102 @@ router.post("/:id/resubmit-kyc", requireAuth, async (req, res) => {
   }
 
   const prevReview = (existing.adminKycReview as Record<string, unknown> | null) || {};
+  const existingProofs = Array.isArray(existing.submittedIdProofs)
+    ? (existing.submittedIdProofs as Array<{ idType: string; idNumber: string; documentUrl: string }>)
+    : [];
+  const nextProofs =
+    body.submittedIdProofs.length > 0
+      ? body.submittedIdProofs
+      : body.additionalDocUrl?.trim()
+      ? [
+          ...existingProofs,
+          {
+            idType: "Additional Verification Document",
+            idNumber: "Follow-up",
+            documentUrl: body.additionalDocUrl.trim(),
+          },
+        ]
+      : existingProofs;
+
   const updated = await prisma.rentalRequest.update({
     where: { id },
     data: {
-      submittedIdProofs: body.submittedIdProofs,
-      liveSelfieUrl: body.liveSelfieUrl ?? existing.liveSelfieUrl,
-      status: "PENDING_ADMIN_KYC",
+      submittedIdProofs: nextProofs as unknown as import("../../generated/prisma/client").Prisma.InputJsonValue,
+      liveSelfieUrl: body.liveSelfieUrl?.trim() || existing.liveSelfieUrl,
+      status: prevReview.requestedByRole === "owner" ? "PENDING_APPROVAL" : "PENDING_ADMIN_KYC",
       adminKycReview: {
         ...prevReview,
         status: "PENDING",
+        customerResponseNote: body.customerResponseNote?.trim() || undefined,
+        customerAdditionalDocUrl: body.additionalDocUrl?.trim() || undefined,
+        customerRespondedAt: new Date().toISOString(),
       },
     },
     include: { renter: true },
   });
+
+  res.json({ request: serializeRentalRequest(updated) });
+});
+
+router.patch("/:id/need-info", requireAuth, async (req, res) => {
+  const id = String(req.params.id);
+  const body = z
+    .object({
+      notes: z.string().min(1, "Please specify what additional details or photo you need."),
+      videoCallRequired: z.boolean().default(false),
+      videoCallLink: z.string().optional().default(""),
+    })
+    .parse(req.body);
+
+  const existing = await prisma.rentalRequest.findUnique({
+    where: { id },
+    include: { item: true, renter: true },
+  });
+  if (!existing) throw new AppError("Rental request not found", 404);
+
+  const perms = Array.isArray((req.user as typeof req.user & { rbacRole?: { permissions?: unknown } })?.rbacRole?.permissions)
+    ? ((req.user as typeof req.user & { rbacRole?: { permissions?: string[] } }).rbacRole?.permissions ?? [])
+    : [];
+  const isStaffAuthorized =
+    req.user!.role === "admin" ||
+    (req.user!.role === "employee" &&
+      (perms.includes("*") ||
+        perms.includes("requests-ekyc-action") ||
+        perms.includes("orders-edit")));
+
+  if (existing.item.ownerId !== req.user!.id && !isStaffAuthorized) {
+    throw new AppError("Only the item lender or authorized RentZ staff can request more info.", 403);
+  }
+
+  const prevReview = (existing.adminKycReview as Record<string, unknown> | null) || {};
+  const reviewerName = `${req.user!.firstName} ${req.user!.lastName}`.trim() || req.user!.email;
+
+  const updated = await prisma.rentalRequest.update({
+    where: { id },
+    data: {
+      status: "ADMIN_KYC_NEED_INFO",
+      adminKycReview: {
+        ...prevReview,
+        status: "NEED_INFO",
+        videoCallRequired: body.videoCallRequired,
+        videoCallLink: body.videoCallLink,
+        notes: body.notes.trim(),
+        requestedByRole: req.user!.role,
+        reviewedBy: reviewerName,
+        reviewedAt: new Date().toISOString(),
+      },
+    },
+    include: { renter: true },
+  });
+
+  sendRentalStatusEmail({
+    to: existing.renter.email,
+    renterName: `${existing.renter.firstName} ${existing.renter.lastName}`,
+    requestId: existing.id,
+    itemTitle: existing.item.title,
+    status: "ADMIN_KYC_NEED_INFO",
+    note: `Additional verification required before approval: ${body.notes.trim()}`,
+  }).catch(() => {});
 
   res.json({ request: serializeRentalRequest(updated) });
 });
@@ -479,7 +778,14 @@ router.patch("/:id/review", requireAuth, async (req, res) => {
   if (!existing) {
     throw new AppError("Rental request not found", 404);
   }
-  if (existing.item.ownerId !== req.user!.id && req.user!.role !== "admin") {
+  const perms = Array.isArray((req.user as typeof req.user & { rbacRole?: { permissions?: unknown } })?.rbacRole?.permissions)
+    ? ((req.user as typeof req.user & { rbacRole?: { permissions?: string[] } }).rbacRole?.permissions ?? [])
+    : [];
+  const isStaffAuthorized =
+    req.user!.role === "admin" ||
+    (req.user!.role === "employee" && (perms.includes("*") || perms.includes("orders-edit")));
+
+  if (existing.item.ownerId !== req.user!.id && !isStaffAuthorized) {
     throw new AppError("Only the item owner or admin can review this request", 403);
   }
 
@@ -488,8 +794,9 @@ router.patch("/:id/review", requireAuth, async (req, res) => {
     finalizedDeliveryFee !== undefined
       ? finalizedDeliveryFee
       : existing.finalizedDeliveryFee;
-  const totalAdvance =
-    currentFinancials.baseRental + updatedFee + currentFinancials.safetyDeposit;
+  const platformFee = Number(currentFinancials.platformFee || 0);
+  // Upfront payable = Advance Deposit + Delivery Charge + Platform Fee (Rent is deducted on return)
+  const totalAdvance = currentFinancials.safetyDeposit + updatedFee + platformFee;
 
   const updated = await prisma.rentalRequest.update({
     where: { id },
@@ -523,14 +830,23 @@ router.patch("/:id/review", requireAuth, async (req, res) => {
 
 router.post("/:id/sign-and-pay", requireAuth, async (req, res) => {
   const id = String(req.params.id);
-  const { signature, paymentId, method, signatureImage } = z
+  const { signature, paymentId, method, signatureImage, orderId, razorpaySignature } = z
     .object({
       signature: z.string().min(1),
       paymentId: z.string().min(1),
       method: z.string().min(1),
       signatureImage: z.string().optional(),
+      orderId: z.string().optional(),
+      razorpaySignature: z.string().optional(),
     })
     .parse(req.body);
+
+  if (orderId && razorpaySignature !== undefined) {
+    const validSig = await verifyRazorpaySignature(orderId, paymentId, razorpaySignature);
+    if (!validSig) {
+      throw new AppError("Razorpay payment signature verification failed.", 400);
+    }
+  }
 
   const existing = await prisma.rentalRequest.findUnique({
     where: { id },
@@ -550,6 +866,9 @@ router.post("/:id/sign-and-pay", requireAuth, async (req, res) => {
   }
 
   const financials = existing.financials as Record<string, number>;
+  const deliveryFee = existing.finalizedDeliveryFee ?? financials.deliveryFee ?? 0;
+  const platformFee = financials.platformFee || 0;
+  const expectedUpfrontTotal = (financials.safetyDeposit || 0) + deliveryFee + platformFee;
   const agreement = existing.agreement as Record<string, unknown>;
   const now = new Date().toISOString();
   const suffix = existing.id.split("-")[2] || Date.now().toString().slice(-4);
@@ -565,6 +884,11 @@ router.post("/:id/sign-and-pay", requireAuth, async (req, res) => {
       where: { id },
       data: {
         status: "ACTIVE",
+        financials: {
+          ...financials,
+          deliveryFee,
+          totalAdvancePaid: expectedUpfrontTotal,
+        },
         agreement: {
           ...agreement,
           signature,
@@ -575,16 +899,16 @@ router.post("/:id/sign-and-pay", requireAuth, async (req, res) => {
         },
         payment: {
           paymentId,
-          orderId: `order_${Date.now()}`,
+          orderId: orderId || `order_${Date.now()}`,
           paidAt: now,
-          amountPaid: financials.totalAdvancePaid,
+          amountPaid: expectedUpfrontTotal,
           method,
         },
         invoice: {
           invoiceNumber,
           issuedAt: now,
-          totalAmount: financials.totalAdvancePaid,
-          taxAmount: Math.round(financials.baseRental * 0.18),
+          totalAmount: expectedUpfrontTotal,
+          taxAmount: Math.round((financials.baseRental || 0) * 0.18),
           razorpayId: paymentId,
         },
       },
@@ -598,7 +922,7 @@ router.post("/:id/sign-and-pay", requireAuth, async (req, res) => {
     requestId: updated.id,
     itemTitle: existing.item.title,
     status: "ACTIVE",
-    note: `Payment of ₹${financials.totalAdvancePaid} received (Invoice: ${invoiceNumber}).`,
+    note: `Payment of ₹${expectedUpfrontTotal} received (Invoice: ${invoiceNumber}).`,
   }).catch(() => {});
 
   res.json({ request: serializeRentalRequest(updated) });
@@ -772,10 +1096,14 @@ router.post("/:id/extend", requireAuth, requireAdminOrPerm("orders-extend"), asy
           (financials.safetyDeposit || 0) -
             Math.max(
               0,
-              baseRental +
-                (financials.deliveryFee || 0) +
-                (financials.safetyDeposit || 0) -
-                (financials.totalAdvancePaid || 0)
+              baseRental -
+                Math.max(
+                  0,
+                  (financials.totalAdvancePaid || 0) -
+                    ((financials.safetyDeposit || 0) +
+                      (financials.deliveryFee || 0) +
+                      (financials.platformFee || 0))
+                )
             )
         ),
       },
@@ -820,12 +1148,17 @@ router.post("/:id/approve-return", requireAuth, async (req, res) => {
   const returnDeliveryFee = Number(existingReturn.returnDeliveryFee || 0);
   const baseRental = financials.baseRental || 0;
   const deliveryFee = financials.deliveryFee || 0;
+  const platformFee = financials.platformFee || 0;
   const safetyDeposit = financials.safetyDeposit || 0;
   const totalAdvancePaid = financials.totalAdvancePaid || 0;
   const latePenalty = financials.latePenalty || 0;
-  // Base rental & initial delivery are paid in totalAdvancePaid; deduct only unpaid extension delta, late penalty, damage, and return pickup fee from deposit
-  const unpaidRentalDelta = Math.max(0, baseRental + deliveryFee + safetyDeposit - totalAdvancePaid);
-  const totalDeductions = unpaidRentalDelta + latePenalty + damageDeduction + returnDeliveryFee;
+  // Rent is NOT collected upfront; deduct rent + late penalty + damage + return pickup fee from the advance deposit
+  const alreadyPrepaidRent = Math.max(
+    0,
+    totalAdvancePaid - (safetyDeposit + deliveryFee + platformFee)
+  );
+  const unpaidRental = Math.max(0, baseRental - alreadyPrepaidRent);
+  const totalDeductions = unpaidRental + latePenalty + damageDeduction + returnDeliveryFee;
   const remainingDepositRefund = Math.max(0, safetyDeposit - totalDeductions);
   const balanceDue = Math.max(0, totalDeductions - safetyDeposit);
 
@@ -900,14 +1233,15 @@ router.post("/:id/simulate-extra-days", requireAuth, async (req, res) => {
   const dailyRate = itemSnapshot.rates.daily;
   const extraDaysRent = lateDays * dailyRate * (existing.quantity || 1);
   const latePenalty = Math.round(lateDays * dailyRate * multiplier * (existing.quantity || 1));
-  const unpaidRentalDelta = Math.max(
+  const alreadyPrepaidRent = Math.max(
     0,
-    (financials.baseRental || 0) +
-      (financials.deliveryFee || 0) +
-      (financials.safetyDeposit || 0) -
-      (financials.totalAdvancePaid || 0)
+    (financials.totalAdvancePaid || 0) -
+      ((financials.safetyDeposit || 0) +
+        (financials.deliveryFee || 0) +
+        (financials.platformFee || 0))
   );
-  const totalCharges = unpaidRentalDelta + latePenalty;
+  const unpaidRental = Math.max(0, (financials.baseRental || 0) - alreadyPrepaidRent);
+  const totalCharges = unpaidRental + latePenalty;
   const refundAmount = Math.max(0, (financials.safetyDeposit || 0) - totalCharges);
   const balanceDue = Math.max(0, totalCharges - (financials.safetyDeposit || 0));
 
@@ -938,10 +1272,34 @@ router.post("/:id/simulate-extra-days", requireAuth, async (req, res) => {
   res.json({ request: serializeRentalRequest(updated) });
 });
 
-router.delete("/:id", requireAuth, requireAdminOrPerm("orders-delete"), async (req, res) => {
+router.delete("/:id", requireAuth, requireAdminOrPerm("orders-delete", "orders-hard-delete"), async (req, res) => {
   const id = String(req.params.id);
-  await prisma.rentalRequest.delete({ where: { id } });
-  res.json({ success: true });
+  const mode = resolveDeleteAction({
+    user: req.user!,
+    requestedMode: req.query.mode,
+    softPermKeys: ["orders-delete"],
+    hardPermKeys: ["orders-hard-delete"],
+  });
+
+  if (mode === "hard") {
+    await prisma.rentalRequest.delete({ where: { id } });
+  } else {
+    await prisma.rentalRequest.update({
+      where: { id },
+      data: { deletedAt: new Date(), deletedBy: req.user!.id },
+    });
+  }
+  res.json({ success: true, mode });
+});
+
+router.post("/:id/restore", requireAuth, requireAdminOrPerm("orders-restore", "orders-hard-delete"), async (req, res) => {
+  const id = String(req.params.id);
+  const request = await prisma.rentalRequest.update({
+    where: { id },
+    data: { deletedAt: null, deletedBy: null },
+    include: { renter: true },
+  });
+  res.json({ success: true, request: serializeRentalRequest(request) });
 });
 
 export default router;

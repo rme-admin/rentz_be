@@ -65,11 +65,22 @@ export async function sendEmail(params: {
   }
 }
 
+export function getEmailSiteOrigin(): string {
+  return (env.CORS_ORIGIN.split(",")[0]?.trim() || "https://rentz.live").replace(/\/$/, "");
+}
+
+export function buildEmailCtaHtml(url: string, label: string): string {
+  return `<div style="margin:18px 0;">
+    <a href="${url}" style="display:inline-block;padding:12px 24px;background-color:#118C0D;color:#ffffff;font-weight:700;text-decoration:none;border-radius:9999px;font-size:13px;">${label}</a>
+  </div>
+  <p style="margin:0 0 8px;font-size:11px;color:#64748b;">Or open this link directly: <a href="${url}" style="color:#118C0D;word-break:break-all;">${url}</a></p>`;
+}
+
 export function renderRentzEmailHtml(params: {
   title: string;
   bodyHtml: string;
 }): string {
-  const siteOrigin = (env.CORS_ORIGIN.split(",")[0]?.trim() || "https://rentz.live").replace(/\/$/, "");
+  const siteOrigin = getEmailSiteOrigin();
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -139,6 +150,7 @@ export function renderRentzEmailHtml(params: {
 }
 
 export async function sendVerificationOtpEmail(to: string, code: string) {
+  const loginUrl = `${getEmailSiteOrigin()}/login`;
   return sendEmail({
     to,
     subject: "RentZ Email Verification Code",
@@ -149,14 +161,16 @@ export async function sendVerificationOtpEmail(to: string, code: string) {
         <div style="margin:20px 0;padding:18px 20px;background-color:#f0fdf4;border:1px solid #bbf7d0;border-radius:14px;text-align:center;">
           <span style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:28px;font-weight:900;letter-spacing:8px;color:#118C0D;">${code}</span>
         </div>
+        ${buildEmailCtaHtml(loginUrl, "Continue on RentZ")}
         <p style="margin:0;font-size:12px;color:#64748b;">If you did not request this verification code, you can safely ignore this email.</p>
       `,
     }),
-    text: `Your RentZ email verification code is ${code}. It expires in 10 minutes.\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
+    text: `Your RentZ email verification code is ${code}. It expires in 10 minutes. Continue at: ${loginUrl}\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
   });
 }
 
 export async function sendPasswordResetEmail(to: string, code: string) {
+  const loginUrl = `${getEmailSiteOrigin()}/login`;
   return sendEmail({
     to,
     subject: "RentZ Password Reset Code",
@@ -167,25 +181,35 @@ export async function sendPasswordResetEmail(to: string, code: string) {
         <div style="margin:20px 0;padding:18px 20px;background-color:#f0fdf4;border:1px solid #bbf7d0;border-radius:14px;text-align:center;">
           <span style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:28px;font-weight:900;letter-spacing:8px;color:#118C0D;">${code}</span>
         </div>
+        ${buildEmailCtaHtml(loginUrl, "Reset Password on RentZ")}
         <p style="margin:0;font-size:12px;color:#64748b;">If you did not request a password reset, please ignore this email or contact support@rentz.live.</p>
       `,
     }),
-    text: `Your RentZ password reset code is ${code}. It expires in 15 minutes.\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
+    text: `Your RentZ password reset code is ${code}. It expires in 15 minutes. Sign in at: ${loginUrl}\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
   });
 }
 
 export async function sendWelcomeEmail(to: string, fullName: string) {
+  const ekycUrl = `${getEmailSiteOrigin()}/ekyc`;
   return sendEmail({
     to,
     subject: "Welcome to RentZ Marketplace!",
     html: renderRentzEmailHtml({
       title: `Welcome to RentZ, ${fullName}!`,
       bodyHtml: `
-        <p style="margin:0 0 14px;">Your RentZ account is now active. Complete your DigiLocker eKYC to browse verified equipment, book rentals, or list your own items as a lender.</p>
+        <p style="margin:0 0 14px;">Your RentZ account is now active. Complete your eKYC verification to browse verified equipment, book rentals, or list your own items as a lender.</p>
+        ${buildEmailCtaHtml(ekycUrl, "Complete Your eKYC Verification")}
       `,
     }),
-    text: `Welcome to RentZ, ${fullName}! Your account is now active.\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
+    text: `Welcome to RentZ, ${fullName}! Your account is now active. Complete your eKYC here: ${ekycUrl}\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
   });
+}
+
+function resolveRentalTabForStatus(status: string): string {
+  if (status === "ACTIVE" || status === "OVERDUE" || status === "RETURN_REQUESTED") return "active";
+  if (status === "APPROVED_AWAITING_PAYMENT") return "approved";
+  if (status === "COMPLETED" || status === "REJECTED") return "completed";
+  return "pending";
 }
 
 export async function sendRentalStatusEmail(params: {
@@ -195,7 +219,14 @@ export async function sendRentalStatusEmail(params: {
   itemTitle: string;
   status: string;
   note?: string;
+  actionPath?: string;
 }) {
+  const origin = getEmailSiteOrigin();
+  const tab = resolveRentalTabForStatus(params.status);
+  const targetUrl = params.actionPath
+    ? `${origin}${params.actionPath.startsWith("/") ? params.actionPath : `/${params.actionPath}`}`
+    : `${origin}/dashboard/my-rentals?tab=${tab}&requestId=${encodeURIComponent(params.requestId)}`;
+
   return sendEmail({
     to: params.to,
     subject: `RentZ Booking ${params.requestId} — ${params.status}`,
@@ -205,9 +236,10 @@ export async function sendRentalStatusEmail(params: {
         <p style="margin:0 0 10px;">Hi ${params.renterName},</p>
         <p style="margin:0 0 12px;">Your rental request for <strong>${params.itemTitle}</strong> is now <strong style="color:#118C0D;">${params.status}</strong>.</p>
         ${params.note ? `<div style="padding:12px 16px;background-color:#f8fafc;border-left:3px solid #118C0D;border-radius:8px;margin-top:12px;">${params.note}</div>` : ""}
+        ${buildEmailCtaHtml(targetUrl, "Open Booking in RentZ")}
       `,
     }),
-    text: `Booking ${params.requestId} (${params.itemTitle}) status: ${params.status}. ${params.note || ""}\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
+    text: `Booking ${params.requestId} (${params.itemTitle}) status: ${params.status}. ${params.note || ""}\n\nView booking directly: ${targetUrl}\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
   });
 }
 
@@ -218,8 +250,7 @@ export async function sendDraftOrderReminderEmail(params: {
   itemId: string;
   stageLabel: "15-minute" | "30-minute" | "8-hour";
 }) {
-  const siteOrigin = (env.CORS_ORIGIN.split(",")[0]?.trim() || "https://rentz.live").replace(/\/$/, "");
-  const resumeUrl = `${siteOrigin}/items/${params.itemId}`;
+  const resumeUrl = `${getEmailSiteOrigin()}/booking?item=${encodeURIComponent(params.itemId)}`;
   return sendEmail({
     to: params.to,
     subject: `Complete your pending RentZ order for ${params.itemTitle}`,
@@ -228,10 +259,8 @@ export async function sendDraftOrderReminderEmail(params: {
       bodyHtml: `
         <p style="margin:0 0 10px;">Hi ${params.renterName},</p>
         <p style="margin:0 0 12px;">You started a rental booking for <strong>${params.itemTitle}</strong> and saved your progress as a draft.</p>
-        <p style="margin:0 0 16px;">Your entered dates, delivery details, and documents are safely saved so you can pick up right where you left off. Drafts are automatically cleared after 24 hours.</p>
-        <div style="margin:18px 0;">
-          <a href="${resumeUrl}" style="display:inline-block;padding:12px 24px;background-color:#118C0D;color:#ffffff;font-weight:700;text-decoration:none;border-radius:9999px;font-size:13px;">Resume Your Order</a>
-        </div>
+        <p style="margin:0 0 16px;">Your entered dates and delivery details are safely saved so you can pick up right where you left off. Drafts are automatically cleared after 24 hours.</p>
+        ${buildEmailCtaHtml(resumeUrl, "Resume Your Booking")}
         <p style="margin:0;font-size:12px;color:#64748b;">Reminder (${params.stageLabel} check-in): If you no longer wish to rent this item, you can discard the draft when you log in.</p>
       `,
     }),
@@ -247,7 +276,11 @@ export async function sendVerificationMeetingInviteEmail(params: {
   timing: string;
   documentsNeeded: string;
   instructions: string;
+  portalPath?: string;
 }) {
+  const portalUrl = params.portalPath
+    ? `${getEmailSiteOrigin()}${params.portalPath.startsWith("/") ? params.portalPath : `/${params.portalPath}`}`
+    : `${getEmailSiteOrigin()}/ekyc`;
   return sendEmail({
     to: params.to,
     subject: `RentZ Video Verification Call Invite — ${params.kycTypeLabel}`,
@@ -265,10 +298,11 @@ export async function sendVerificationMeetingInviteEmail(params: {
           <strong>Instructions:</strong><br/>${params.instructions}
         </div>
         <div style="margin:18px 0;">
-          <a href="${params.meetingLink}" style="display:inline-block;padding:12px 24px;background-color:#118C0D;color:#ffffff;font-weight:700;text-decoration:none;border-radius:9999px;font-size:13px;">Join Verification Meeting</a>
+          <a href="${params.meetingLink}" style="display:inline-block;padding:12px 24px;background-color:#118C0D;color:#ffffff;font-weight:700;text-decoration:none;border-radius:9999px;font-size:13px;margin-right:8px;">Join Verification Meeting</a>
+          <a href="${portalUrl}" style="display:inline-block;padding:12px 20px;border:1px solid #118C0D;color:#118C0D;font-weight:700;text-decoration:none;border-radius:9999px;font-size:13px;">View Verification Status</a>
         </div>
       `,
     }),
-    text: `Hi ${params.recipientName},\n\nYour ${params.kycTypeLabel} video verification is scheduled.\nTiming: ${params.timing}\nDocuments Needed: ${params.documentsNeeded}\nMeeting Link: ${params.meetingLink}\n\nInstructions:\n${params.instructions}\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
+    text: `Hi ${params.recipientName},\n\nYour ${params.kycTypeLabel} video verification is scheduled.\nTiming: ${params.timing}\nDocuments Needed: ${params.documentsNeeded}\nMeeting Link: ${params.meetingLink}\nVerification Page: ${portalUrl}\n\nInstructions:\n${params.instructions}\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
   });
 }

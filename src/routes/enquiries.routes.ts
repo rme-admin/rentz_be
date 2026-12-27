@@ -3,7 +3,8 @@ import { z } from "zod";
 import { prisma } from "../config/prisma";
 import { requireAuth, requireRole, requireAdminOrPerm } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
-import { renderRentzEmailHtml, sendEmail } from "../services/email.service";
+import { buildEmailCtaHtml, getEmailSiteOrigin, renderRentzEmailHtml, sendEmail } from "../services/email.service";
+import { resolveDeleteAction } from "../utils/deletePolicy";
 
 const router = Router();
 
@@ -32,8 +33,9 @@ router.post("/", async (req, res) => {
   });
 });
 
-router.get("/", requireAuth, requireRole("admin"), async (_req, res) => {
+router.get("/", requireAuth, requireAdminOrPerm("master-contact"), async (_req, res) => {
   const list = await prisma.contactEnquiry.findMany({
+    where: { deletedAt: null },
     orderBy: { createdAt: "desc" },
   });
   res.json({
@@ -90,6 +92,7 @@ router.post("/:id/reply", requireAuth, requireAdminOrPerm("master-contact-reply"
     .replace(/>/g, "&gt;")
     .replace(/\n/g, "<br/>");
 
+  const contactUrl = `${getEmailSiteOrigin()}/contact`;
   const emailRes = await sendEmail({
     to: existing.email,
     subject: emailSubject,
@@ -101,9 +104,10 @@ router.post("/:id/reply", requireAuth, requireAdminOrPerm("master-contact-reply"
         <div style="padding:14px 16px;background-color:#f8fafc;border-left:3px solid #118C0D;border-radius:8px;margin-bottom:14px;">
           ${safeHtmlMessage}
         </div>
+        ${buildEmailCtaHtml(contactUrl, "Visit RentZ Support")}
       `,
     }),
-    text: `Hi ${existing.name},\n\n${message}\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
+    text: `Hi ${existing.name},\n\n${message}\n\nVisit RentZ Support: ${contactUrl}\n\nThis is an auto-generated email — please do not reply. For any queries, contact support@rentz.live.`,
   });
 
   if (!emailRes.sent) {
@@ -142,10 +146,48 @@ router.patch("/:id/toggle", requireAuth, requireAdminOrPerm("master-contact-repl
   });
 });
 
-router.delete("/:id", requireAuth, requireAdminOrPerm("master-contact-delete"), async (req, res) => {
-  const id = String(req.params.id);
-  await prisma.contactEnquiry.delete({ where: { id } });
-  res.json({ success: true });
-});
+router.delete(
+  "/:id",
+  requireAuth,
+  requireAdminOrPerm("master-contact-delete", "enquiries-hard-delete"),
+  async (req, res) => {
+    const id = String(req.params.id);
+    const mode = resolveDeleteAction({
+      user: req.user!,
+      requestedMode: req.query.mode,
+      softPermKeys: ["master-contact-delete"],
+      hardPermKeys: ["enquiries-hard-delete"],
+    });
+    if (mode === "hard") {
+      await prisma.contactEnquiry.delete({ where: { id } });
+      res.json({ success: true, mode: "hard" });
+      return;
+    }
+    const enquiry = await prisma.contactEnquiry.update({
+      where: { id },
+      data: { deletedAt: new Date(), deletedBy: req.user!.email },
+    });
+    res.json({ success: true, mode: "soft", enquiry });
+  }
+);
+
+router.post(
+  "/:id/restore",
+  requireAuth,
+  requireAdminOrPerm("enquiries-restore", "enquiries-hard-delete"),
+  async (req, res) => {
+    const id = String(req.params.id);
+    const updated = await prisma.contactEnquiry.update({
+      where: { id },
+      data: { deletedAt: null, deletedBy: null },
+    });
+    res.json({
+      enquiry: {
+        ...updated,
+        createdAt: updated.createdAt.toISOString(),
+      },
+    });
+  }
+);
 
 export default router;

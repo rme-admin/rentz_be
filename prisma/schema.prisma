@@ -67,6 +67,8 @@ model User {
   serviceLng      Float?
   serviceRadiusKm Float?          @default(10)
   linkedHubId     String?
+  assignedHubIds  Json?
+  savedAddresses  Json?
   rating          Float           @default(4.8)
   deletedAt       DateTime?
   deletedBy       String?
@@ -112,6 +114,8 @@ model PickupHub {
   radiusKm       Float           @default(10)
   servicePolygon Json?
   isActive       Boolean         @default(true)
+  deletedAt      DateTime?
+  deletedBy      String?
   createdAt DateTime        @default(now())
   updatedAt DateTime        @updatedAt
 
@@ -125,8 +129,10 @@ model ProductCategory {
   name      String
   parentId  String?
   slug      String   @unique
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
+  isActive  Boolean   @default(true)
+  deletedAt DateTime?
+  deletedBy String?
+  createdAt DateTime  @default(now())
   updatedAt DateTime @updatedAt
 
   @@map("product_categories")
@@ -160,6 +166,8 @@ model Item {
   ownerLocation       String
   ownerPhone          String?
   featured            Boolean         @default(false)
+  deletedAt           DateTime?
+  deletedBy           String?
   createdAt           DateTime        @default(now())
   updatedAt           DateTime        @updatedAt
 
@@ -208,6 +216,8 @@ model RentalRequest {
   returnDetails        Json?
   simulatedExtraDays   Int          @default(0)
   quantity             Int          @default(1)
+  deletedAt            DateTime?
+  deletedBy            String?
   createdAt            DateTime     @default(now())
   updatedAt            DateTime     @updatedAt
 
@@ -245,11 +255,13 @@ model PlatformConfig {
 }
 
 model IdentityDocType {
-  id                 String  @id @default(cuid())
+  id                 String    @id @default(cuid())
   name               String
-  isMandatoryDefault Boolean @default(false)
-  isActive           Boolean @default(true)
-  description        String? @db.Text
+  isMandatoryDefault Boolean   @default(false)
+  isActive           Boolean   @default(true)
+  description        String?   @db.Text
+  deletedAt          DateTime?
+  deletedBy          String?
 
   @@map("identity_doc_types")
 }
@@ -272,8 +284,10 @@ model ContactEnquiry {
   message     String   @db.Text
   phone       String
   email       String
-  status      String   @default("NEW")
-  createdAt   DateTime @default(now())
+  status      String    @default("NEW")
+  deletedAt   DateTime?
+  deletedBy   String?
+  createdAt   DateTime  @default(now())
 
   @@map("contact_enquiries")
 }
@@ -345,7 +359,9 @@ model LetterheadPrint {
   headerMeta    Json?
   printedById   String
   printedByName String
-  printedAt     DateTime @default(now())
+  deletedAt     DateTime?
+  deletedBy     String?
+  printedAt     DateTime  @default(now())
 
   @@index([printedAt])
   @@map("letterhead_prints")
