@@ -1,19 +1,10 @@
 import crypto from "crypto";
 import { prisma } from "../config/prisma";
-import { env } from "../config/env";
-import { renderRentzEmailHtml, sendEmail } from "./email.service";
+import { getEmailSiteOrigin, renderRentzEmailHtml, sendEmail } from "./email.service";
 import { sendSms } from "./sms.service";
 
 export function hashSetupToken(token: string): string {
   return crypto.createHash("sha256").update(token).digest("hex");
-}
-
-function resolveFrontendBaseUrl(originHeader?: string): string {
-  if (originHeader && (originHeader.startsWith("http://") || originHeader.startsWith("https://"))) {
-    return originHeader.replace(/\/$/, "");
-  }
-  const firstOrigin = env.CORS_ORIGIN.split(",")[0]?.trim();
-  return (firstOrigin || "https://rentz.live").replace(/\/$/, "");
 }
 
 export async function sendRegistrationAndSetPasswordNotice(params: {
@@ -41,7 +32,7 @@ export async function sendRegistrationAndSetPasswordNotice(params: {
     },
   });
 
-  const baseUrl = resolveFrontendBaseUrl(params.originHeader);
+  const baseUrl = getEmailSiteOrigin(params.originHeader);
   const setupUrl = `${baseUrl}/set-password?token=${encodeURIComponent(rawToken)}&email=${encodeURIComponent(
     params.email
   )}`;

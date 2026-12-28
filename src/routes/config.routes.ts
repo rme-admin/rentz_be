@@ -3,7 +3,7 @@ import { z } from "zod";
 import { prisma } from "../config/prisma";
 import { env } from "../config/env";
 import { requireAuth, requireRole, requireAdminOrPerm } from "../middleware/auth";
-import { sendEmail } from "../services/email.service";
+import { buildEmailCtaHtml, getEmailSiteOrigin, renderRentzEmailHtml, sendEmail } from "../services/email.service";
 import { getCashfreeConfigFromDb } from "../services/cashfree.service";
 import { getSmsConfigFromDb, sendSms } from "../services/sms.service";
 import { resolveDeleteAction } from "../utils/deletePolicy";
@@ -494,6 +494,7 @@ router.put("/pages/:slug", requireAuth, requireAdminOrPerm("master-pages-edit"),
   res.json({ websitePage: page });
 
   if (slug === "terms") {
+    const termsOrigin = getEmailSiteOrigin();
     // Notify all active registered users asynchronously when Terms & Conditions are updated
     void (async () => {
       try {
@@ -501,24 +502,20 @@ router.put("/pages/:slug", requireAuth, requireAdminOrPerm("master-pages-edit"),
           where: { isActive: true },
           select: { email: true, firstName: true },
         });
-        const frontendUrl = env.CORS_ORIGIN.split(",")[0]?.trim() || "https://rentz.live";
         for (const u of users) {
           if (!u.email) continue;
           await sendEmail({
             to: u.email,
             subject: "RentZ Terms & Conditions Updated",
-            html: `
-              <div style="font-family:sans-serif;max-width:560px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
-                <h2 style="color:#059669;margin-top:0;">Updated Terms &amp; Conditions</h2>
-                <p>Hi ${u.firstName || "there"},</p>
-                <p>We have updated our <strong>Terms &amp; Conditions</strong> (effective ${lastUpdated}).</p>
-                <p>Please review the updated terms at your convenience:</p>
-                <p style="margin:20px 0;">
-                  <a href="${frontendUrl}/terms" style="background:#059669;color:#ffffff;padding:10px 20px;border-radius:999px;text-decoration:none;font-weight:bold;">View Terms &amp; Conditions</a>
-                </p>
-                <p style="color:#64748b;font-size:12px;">If you have any questions, contact us at support@rentz.live.</p>
-              </div>
-            `,
+            html: renderRentzEmailHtml({
+              title: "Updated Terms & Conditions",
+              bodyHtml: `
+                <p style="margin:0 0 12px;">Hi ${u.firstName || "there"},</p>
+                <p style="margin:0 0 12px;">We have updated our <strong>Terms &amp; Conditions</strong> (effective ${lastUpdated}).</p>
+                <p style="margin:0 0 16px;">Please review the updated terms at your convenience:</p>
+                ${buildEmailCtaHtml(`${termsOrigin}/terms`, "View Terms & Conditions")}
+              `,
+            }),
           }).catch(() => {});
         }
       } catch {
@@ -635,11 +632,18 @@ router.put("/smtp", requireAuth, requireAdminOrPerm("master-smtp-edit", "master-
 
 router.post("/smtp/test", requireAuth, requireAdminOrPerm("master-smtp-edit", "master-smtp"), async (req, res) => {
   const { to } = z.object({ to: z.string().email() }).parse(req.body);
+  const siteOrigin = getEmailSiteOrigin();
   const result = await sendEmail({
     to,
     subject: "RentZ Zoho SMTP Test Email",
-    html: `<p>Your Zoho Mail SMTP configuration in RentZ is working!</p>`,
-    text: "Your Zoho Mail SMTP configuration in RentZ is working!",
+    html: renderRentzEmailHtml({
+      title: "Zoho SMTP Test Successful",
+      bodyHtml: `
+        <p style="margin:0 0 12px;">Your Zoho Mail SMTP configuration in RentZ is working and delivering branded emails properly.</p>
+        ${buildEmailCtaHtml(`${siteOrigin}/admin/master/smtp`, "Open RentZ Admin")}
+      `,
+    }),
+    text: `Your Zoho Mail SMTP configuration in RentZ is working! Open RentZ: ${siteOrigin}`,
   });
   res.json(result);
 });

@@ -1,6 +1,20 @@
+import fs from "node:fs";
+import path from "node:path";
 import nodemailer from "nodemailer";
 import { prisma } from "../config/prisma";
 import { env } from "../config/env";
+import { getActiveRequestOrigin, getLastKnownSiteOrigin } from "../utils/requestContext";
+
+const EMAIL_LOGO_CID = "rentz-logo@rentz.live";
+
+function resolveEmailLogoPath(): string | null {
+  const candidates = [
+    path.resolve(process.cwd(), "public", "rentz_logo.png"),
+    path.resolve(__dirname, "..", "..", "public", "rentz_logo.png"),
+    path.resolve(__dirname, "..", "..", "..", "public", "rentz_logo.png"),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) || null;
+}
 
 export interface SmtpConfig {
   provider: "zoho" | string;
@@ -48,6 +62,19 @@ export async function sendEmail(params: {
       },
     });
 
+    const logoPath = resolveEmailLogoPath();
+    const attachments =
+      params.html.includes(`cid:${EMAIL_LOGO_CID}`) && logoPath
+        ? [
+            {
+              filename: "rentz_logo.png",
+              path: logoPath,
+              cid: EMAIL_LOGO_CID,
+              contentDisposition: "inline" as const,
+            },
+          ]
+        : undefined;
+
     const fromAddress = cfg.fromEmail || cfg.user;
     const info = await transporter.sendMail({
       from: `"${cfg.fromName || "RentZ Marketplace"}" <${fromAddress}>`,
@@ -55,6 +82,7 @@ export async function sendEmail(params: {
       subject: params.subject,
       text: params.text,
       html: params.html,
+      attachments,
     });
 
     return { sent: true, messageId: info.messageId };
@@ -65,8 +93,51 @@ export async function sendEmail(params: {
   }
 }
 
-export function getEmailSiteOrigin(): string {
-  return (env.CORS_ORIGIN.split(",")[0]?.trim() || "https://rentz.live").replace(/\/$/, "");
+function isLocalhostOrigin(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0";
+  } catch {
+    return url.includes("localhost") || url.includes("127.0.0.1");
+  }
+}
+
+export function getEmailSiteOrigin(preferredOrigin?: string): string {
+  const candidates: Array<string | undefined> = [
+    preferredOrigin,
+    getActiveRequestOrigin(),
+    getLastKnownSiteOrigin(),
+    process.env.FRONTEND_URL,
+    process.env.SITE_URL,
+    process.env.PUBLIC_SITE_URL,
+    process.env.NEXT_PUBLIC_SITE_URL,
+    ...env.CORS_ORIGIN.split(","),
+  ];
+
+  const validOrigins = candidates
+    .map((c) => c?.trim().replace(/\/$/, ""))
+    .filter(
+      (c): c is string =>
+        Boolean(c) && (c!.startsWith("http://") || c!.startsWith("https://"))
+    );
+
+  // Prefer the active request origin first if it is non-localhost;
+  // otherwise prefer any configured non-localhost origin before falling back.
+  const firstActive = validOrigins[0];
+  if (firstActive && !isLocalhostOrigin(firstActive)) {
+    return firstActive;
+  }
+
+  const nonLocalhost = validOrigins.find((c) => !isLocalhostOrigin(c));
+  if (nonLocalhost) {
+    return nonLocalhost;
+  }
+
+  if (env.NODE_ENV === "production" || env.ON_APPSAIL) {
+    return "https://rentz.live";
+  }
+
+  return firstActive || "https://rentz.live";
 }
 
 export function buildEmailCtaHtml(url: string, label: string): string {
@@ -81,6 +152,10 @@ export function renderRentzEmailHtml(params: {
   bodyHtml: string;
 }): string {
   const siteOrigin = getEmailSiteOrigin();
+  const hasInlinePngLogo = Boolean(resolveEmailLogoPath());
+  const logoSrc = hasInlinePngLogo
+    ? `cid:${EMAIL_LOGO_CID}`
+    : `${siteOrigin}/rentz_logo.png`;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -103,7 +178,7 @@ export function renderRentzEmailHtml(params: {
               <table role="presentation" cellspacing="0" cellpadding="0">
                 <tr>
                   <td style="vertical-align:middle;">
-                    <img src="${siteOrigin}/logo.svg" alt="RentZ" width="48" height="36" style="display:block;height:36px;width:auto;border:0;" />
+                    <img src="${logoSrc}" alt="RentZ" width="36" height="36" style="display:block;width:36px;height:36px;border:0;" />
                   </td>
                   <td style="padding-left:10px;vertical-align:middle;">
                     <span style="font-size:22px;font-weight:900;letter-spacing:-0.5px;color:#000000;">Rent</span><span style="font-size:22px;font-weight:900;letter-spacing:-0.5px;color:#118C0D;">Z</span>

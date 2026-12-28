@@ -734,11 +734,12 @@ router.get("/history/:userId", requireAuth, requireAdminOrPerm("users-list", "re
 });
 
 router.post("/digilocker/init", requireAuth, requirePortalPerm("user-portal-ekyc", "lender-portal-kyc"), async (req, res) => {
-  const { redirectUrl } = z
+  const { redirectUrl: rawRedirect } = z
     .object({
-      redirectUrl: z.string().optional().default("http://localhost:3000/ekyc"),
+      redirectUrl: z.string().optional(),
     })
     .parse(req.body || {});
+  const redirectUrl = rawRedirect || `${getEmailSiteOrigin()}/ekyc`;
 
   const verificationId = `RZ_DL_${req.user!.id}_${Date.now()}`;
   const result = await initCashfreeDigiLocker({ verificationId, redirectUrl });

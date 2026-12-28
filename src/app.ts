@@ -7,6 +7,7 @@ import { env } from "./config/env";
 import { errorHandler } from "./middleware/errorHandler";
 import { createRateLimiter } from "./middleware/rateLimit";
 import { restorePublicFiles } from "./services/objectStore";
+import { requestContextMiddleware } from "./utils/requestContext";
 
 import authRoutes from "./routes/auth.routes";
 import itemsRoutes from "./routes/items.routes";
@@ -54,6 +55,7 @@ if (!env.ON_APPSAIL) {
   );
 }
 app.use(express.json({ limit: "60mb" }));
+app.use(requestContextMiddleware);
 app.use(morgan(env.NODE_ENV === "development" ? "dev" : "combined"));
 app.use(restorePublicFiles);
 app.use("/public", express.static(path.resolve(process.cwd(), "public")));
