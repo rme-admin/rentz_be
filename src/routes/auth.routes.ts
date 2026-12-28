@@ -1,13 +1,14 @@
-import { Router, Request } from "express";
+import crypto from "crypto";
+import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
 import { env } from "../config/env";
 import {
+  createDeviceSession,
   generateRefreshToken,
   hashRefreshToken,
   hydrateUserRolePermissions,
-  parseDeviceName,
   requireAuth,
   signAccessToken,
 } from "../middleware/auth";
@@ -21,10 +22,35 @@ import {
 import { hashSetupToken } from "../services/onboarding.service";
 import { sendSms } from "../services/sms.service";
 
-const passwordResetCodes = new Map<string, { code: string; expiresAt: number }>();
-const registrationOtpCodes = new Map<string, { code: string; expiresAt: number }>();
-const mobileOtpCodes = new Map<string, { code: string; expiresAt: number }>();
-import type { User } from "../../generated/prisma/client";
+interface OtpEntry {
+  code: string;
+  expiresAt: number;
+  attempts: number;
+}
+
+const passwordResetCodes = new Map<string, OtpEntry>();
+const registrationOtpCodes = new Map<string, OtpEntry>();
+const mobileOtpCodes = new Map<string, OtpEntry>();
+
+interface RotatedRefreshResult {
+  payload: {
+    user: ReturnType<typeof serializeUserForClient>;
+    token: string;
+    accessToken: string;
+    refreshToken: string;
+    sessionId: string;
+    expiresAt: string;
+  };
+  validUntil: number;
+}
+const recentlyRotatedRefreshCache = new Map<string, RotatedRefreshResult>();
+
+function verifyOtpConstantTime(expected: string, actual: string): boolean {
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(actual, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 const router = Router();
 
@@ -36,7 +62,7 @@ const loginSchema = z.object({
 
 const registerSchema = z.object({
   email: z.string().email(),
-  password: z.string().min(4).optional(),
+  password: z.string().min(6).optional(),
   firstName: z.string().min(1),
   lastName: z.string().min(1),
   phone: z.string().min(5),
@@ -47,39 +73,6 @@ const registerSchema = z.object({
   termsAccepted: z.boolean().optional(),
   deviceName: z.string().optional(),
 });
-
-async function createDeviceSession(user: User, req: Request, customDeviceName?: string) {
-  const refreshToken = generateRefreshToken();
-  const refreshTokenHash = hashRefreshToken(refreshToken);
-  const expiresAt = new Date(
-    Date.now() + env.REFRESH_TOKEN_EXPIRES_DAYS * 24 * 60 * 60 * 1000
-  );
-  const userAgent = req.headers["user-agent"] || "";
-  const ipAddress =
-    (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ||
-    req.socket.remoteAddress ||
-    "unknown";
-
-  const session = await prisma.session.create({
-    data: {
-      userId: user.id,
-      refreshTokenHash,
-      deviceName: customDeviceName || parseDeviceName(userAgent),
-      userAgent,
-      ipAddress,
-      expiresAt,
-    },
-  });
-
-  const accessToken = signAccessToken(user, session.id);
-
-  return {
-    accessToken,
-    refreshToken,
-    sessionId: session.id,
-    expiresAt: session.expiresAt.toISOString(),
-  };
-}
 
 router.post("/login", async (req, res) => {
   const { email, password, deviceName } = loginSchema.parse(req.body);
@@ -106,7 +99,7 @@ router.post("/login", async (req, res) => {
     );
   }
 
-  if (!user.isActive) {
+  if (!user.isActive || user.deletedAt) {
     throw new AppError("Account is deactivated. Contact support.", 403);
   }
 
@@ -142,7 +135,7 @@ router.post("/emp-login", async (req, res) => {
   if (user.role !== "employee" && user.role !== "admin") {
     throw new AppError("Access denied: Employee or Admin account required.", 403);
   }
-  if (!user.isActive) {
+  if (!user.isActive || user.deletedAt) {
     throw new AppError("Account is deactivated. Contact administrator.", 403);
   }
 
@@ -151,6 +144,7 @@ router.post("/emp-login", async (req, res) => {
     throw new AppError("Invalid employee email or password", 401);
   }
 
+  await hydrateUserRolePermissions(user);
   const tokens = await createDeviceSession(user, req, deviceName);
   res.json({
     user: serializeUserForClient(user),
@@ -240,8 +234,8 @@ router.post("/google", async (req, res) => {
       family_name?: string;
       name?: string;
     };
-    if (!userInfoResp.ok || !info.email) {
-      throw new AppError("Could not fetch Google user profile.", 401);
+    if (!userInfoResp.ok || !info.email || info.email_verified === false) {
+      throw new AppError("Could not verify your Google email address.", 401);
     }
     googleEmail = info.email.toLowerCase().trim();
     firstName = info.given_name || info.name?.split(" ")[0] || "RentZ";
@@ -253,12 +247,19 @@ router.post("/google", async (req, res) => {
     const info = (await infoResp.json().catch(() => ({}))) as {
       aud?: string;
       email?: string;
+      email_verified?: string | boolean;
       given_name?: string;
       family_name?: string;
       name?: string;
     };
-    if (!infoResp.ok || info.aud !== googleClientId || !info.email) {
-      throw new AppError("Invalid Google ID token.", 401);
+    if (
+      !infoResp.ok ||
+      info.aud !== googleClientId ||
+      !info.email ||
+      info.email_verified === false ||
+      info.email_verified === "false"
+    ) {
+      throw new AppError("Invalid or unverified Google ID token.", 401);
     }
     googleEmail = info.email.toLowerCase().trim();
     firstName = info.given_name || info.name?.split(" ")[0] || "RentZ";
@@ -296,7 +297,7 @@ router.post("/google", async (req, res) => {
     sendWelcomeEmail(user.email, `${user.firstName} ${user.lastName}`.trim()).catch(() => {});
   }
 
-  if (!user.isActive) {
+  if (!user.isActive || user.deletedAt) {
     throw new AppError("Your account is deactivated. Please contact support.", 403);
   }
 
@@ -385,46 +386,74 @@ router.post("/refresh", async (req, res) => {
   const { refreshToken } = z.object({ refreshToken: z.string().min(1) }).parse(req.body);
   const tokenHash = hashRefreshToken(refreshToken);
 
+  const nowMs = Date.now();
+  for (const [k, v] of recentlyRotatedRefreshCache.entries()) {
+    if (v.validUntil < nowMs) recentlyRotatedRefreshCache.delete(k);
+  }
+  const cachedRotation = recentlyRotatedRefreshCache.get(tokenHash);
+  if (cachedRotation && cachedRotation.validUntil >= nowMs) {
+    res.json(cachedRotation.payload);
+    return;
+  }
+
   const session = await prisma.session.findUnique({
     where: { refreshTokenHash: tokenHash },
     include: { user: { include: { rbacRole: true } } },
   });
 
-  if (!session || session.revokedAt !== null || session.expiresAt < new Date()) {
+  const now = new Date();
+  const inactivityMs = env.INACTIVITY_TIMEOUT_DAYS * 24 * 60 * 60 * 1000;
+
+  if (!session || session.revokedAt !== null || session.expiresAt < now) {
     throw new AppError("Invalid or expired refresh token", 401);
   }
 
-  if (!session.user.isActive) {
+  if (nowMs - session.lastUsedAt.getTime() > inactivityMs) {
+    await prisma.session.update({
+      where: { id: session.id },
+      data: { revokedAt: now },
+    });
+    throw new AppError(
+      "Session expired due to 7 days of inactivity. Please sign in again.",
+      401
+    );
+  }
+
+  if (!session.user.isActive || session.user.deletedAt) {
     throw new AppError("Account is deactivated", 403);
   }
 
-  // Rotate refresh token on use for security while keeping same device session
   const newRefreshToken = generateRefreshToken();
   const newRefreshTokenHash = hashRefreshToken(newRefreshToken);
-  const newExpiresAt = new Date(
-    Date.now() + env.REFRESH_TOKEN_EXPIRES_DAYS * 24 * 60 * 60 * 1000
-  );
+  const newExpiresAt = new Date(nowMs + inactivityMs);
 
   await prisma.session.update({
     where: { id: session.id },
     data: {
       refreshTokenHash: newRefreshTokenHash,
       expiresAt: newExpiresAt,
-      lastUsedAt: new Date(),
+      lastUsedAt: now,
     },
   });
 
   await hydrateUserRolePermissions(session.user);
   const accessToken = signAccessToken(session.user, session.id);
 
-  res.json({
+  const responsePayload = {
     user: serializeUserForClient(session.user),
     token: accessToken,
     accessToken,
     refreshToken: newRefreshToken,
     sessionId: session.id,
     expiresAt: newExpiresAt.toISOString(),
+  };
+
+  recentlyRotatedRefreshCache.set(tokenHash, {
+    payload: responsePayload,
+    validUntil: nowMs + 45 * 1000,
   });
+
+  res.json(responsePayload);
 });
 
 router.post("/logout", requireAuth, async (req, res) => {
@@ -507,6 +536,7 @@ router.post("/send-mobile-otp", async (req, res) => {
   mobileOtpCodes.set(otpKey, {
     code,
     expiresAt: Date.now() + 10 * 60 * 1000,
+    attempts: 0,
   });
   sendSms(
     normalizedPhone,
@@ -556,19 +586,30 @@ router.post("/login-mobile", async (req, res) => {
 
   const { dialCode, nationalDigits, normalizedPhone, otpKey } = parsePhoneWithCountryCode(phone);
   const entry = mobileOtpCodes.get(otpKey);
-  if (!entry || entry.expiresAt < Date.now() || entry.code !== code.trim()) {
+  if (!entry || entry.expiresAt < Date.now()) {
+    mobileOtpCodes.delete(otpKey);
     throw new AppError("Invalid or expired mobile OTP.", 400);
+  }
+  if (!verifyOtpConstantTime(entry.code, code.trim())) {
+    entry.attempts += 1;
+    if (entry.attempts >= 5) {
+      mobileOtpCodes.delete(otpKey);
+      throw new AppError("Too many incorrect OTP attempts. Please request a new OTP.", 429);
+    }
+    throw new AppError("Invalid mobile OTP.", 400);
   }
   mobileOtpCodes.delete(otpKey);
 
   let user = await prisma.user.findFirst({
     where: {
+      deletedAt: null,
       OR: [
         { phone: normalizedPhone },
         { phone: nationalDigits },
         { phone: `${dialCode}${nationalDigits}` },
       ],
     },
+    include: { rbacRole: true },
   });
 
   if (!user) {
@@ -584,10 +625,11 @@ router.post("/login-mobile", async (req, res) => {
         role: "renter",
         isEmailVerified: false,
       },
+      include: { rbacRole: true },
     });
   }
 
-  if (!user.isActive) {
+  if (!user.isActive || user.deletedAt) {
     throw new AppError("Your account is deactivated. Please contact support.", 403);
   }
 
@@ -617,6 +659,7 @@ router.post("/send-otp", async (req, res) => {
   registrationOtpCodes.set(normalizedEmail, {
     code,
     expiresAt: Date.now() + 10 * 60 * 1000,
+    attempts: 0,
   });
 
   const emailRes = await sendVerificationOtpEmail(normalizedEmail, code);
@@ -638,8 +681,17 @@ router.post("/verify-otp", async (req, res) => {
 
   const normalizedEmail = email.toLowerCase().trim();
   const entry = registrationOtpCodes.get(normalizedEmail);
-  if (!entry || entry.expiresAt < Date.now() || entry.code !== code.trim()) {
+  if (!entry || entry.expiresAt < Date.now()) {
+    registrationOtpCodes.delete(normalizedEmail);
     throw new AppError("Invalid or expired verification code", 400);
+  }
+  if (!verifyOtpConstantTime(entry.code, code.trim())) {
+    entry.attempts += 1;
+    if (entry.attempts >= 5) {
+      registrationOtpCodes.delete(normalizedEmail);
+      throw new AppError("Too many incorrect verification attempts. Request a new code.", 429);
+    }
+    throw new AppError("Invalid verification code", 400);
   }
 
   registrationOtpCodes.delete(normalizedEmail);
@@ -654,11 +706,12 @@ router.post("/forgot-password", async (req, res) => {
     include: { rbacRole: true },
   });
 
-  if (user && user.isActive) {
+  if (user && user.isActive && !user.deletedAt) {
     const code = Math.floor(100000 + Math.random() * 900000).toString();
     passwordResetCodes.set(normalizedEmail, {
       code,
       expiresAt: Date.now() + 15 * 60 * 1000,
+      attempts: 0,
     });
     await sendPasswordResetEmail(normalizedEmail, code);
   }
@@ -680,8 +733,17 @@ router.post("/reset-password", async (req, res) => {
 
   const normalizedEmail = email.toLowerCase().trim();
   const entry = passwordResetCodes.get(normalizedEmail);
-  if (!entry || entry.expiresAt < Date.now() || entry.code !== code.trim()) {
+  if (!entry || entry.expiresAt < Date.now()) {
+    passwordResetCodes.delete(normalizedEmail);
     throw new AppError("Invalid or expired reset code", 400);
+  }
+  if (!verifyOtpConstantTime(entry.code, code.trim())) {
+    entry.attempts += 1;
+    if (entry.attempts >= 5) {
+      passwordResetCodes.delete(normalizedEmail);
+      throw new AppError("Too many incorrect reset code attempts. Request a new code.", 429);
+    }
+    throw new AppError("Invalid reset code", 400);
   }
 
   const user = await prisma.user.findUnique({

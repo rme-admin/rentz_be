@@ -13,6 +13,7 @@ export const env = {
     process.env.JWT_ACCESS_SECRET || "rentz_access_secret_2026_change_in_prod",
   JWT_REFRESH_SECRET:
     process.env.JWT_REFRESH_SECRET || "rentz_refresh_secret_2026_change_in_prod",
-  ACCESS_TOKEN_EXPIRES_IN: "15m",
-  REFRESH_TOKEN_EXPIRES_DAYS: 30,
+  ACCESS_TOKEN_EXPIRES_IN: "60m",
+  REFRESH_TOKEN_EXPIRES_DAYS: 7,
+  INACTIVITY_TIMEOUT_DAYS: 7,
 };

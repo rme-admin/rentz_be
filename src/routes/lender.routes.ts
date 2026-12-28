@@ -7,7 +7,7 @@ import {
   requireAdminOrPerm,
   requirePortalPerm,
   hydrateUserRolePermissions,
-  signAccessToken,
+  createDeviceSession,
 } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import {
@@ -68,11 +68,11 @@ router.post("/auth/register", async (req, res) => {
   });
 
   await hydrateUserRolePermissions(user);
-  const accessToken = signAccessToken(user, `lender-${Date.now()}`);
+  const tokens = await createDeviceSession(user, req, "Lender Partner Portal");
   res.status(201).json({
     lender: serializeUserForClient(user),
-    accessToken,
-    token: accessToken,
+    token: tokens.accessToken,
+    ...tokens,
   });
 });
 
@@ -104,11 +104,11 @@ router.post("/auth/login", async (req, res) => {
   }
 
   await hydrateUserRolePermissions(user);
-  const accessToken = signAccessToken(user, `lender-${Date.now()}`);
+  const tokens = await createDeviceSession(user, req, "Lender Partner Portal");
   res.json({
     lender: serializeUserForClient(user),
-    accessToken,
-    token: accessToken,
+    token: tokens.accessToken,
+    ...tokens,
   });
 });
 

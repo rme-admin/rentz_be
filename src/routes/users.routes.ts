@@ -242,6 +242,12 @@ router.patch("/:id/toggle-active", requireAuth, requireAdminOrPerm("users-status
     where: { id },
     data: { isActive: !existing.isActive },
   });
+  if (!updated.isActive) {
+    await prisma.session.updateMany({
+      where: { userId: id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+  }
   res.json({ user: serializeUser(updated) });
 });
 
@@ -250,9 +256,17 @@ router.patch("/:id/password", requireAuth, async (req, res) => {
   if (req.user!.id !== id && req.user!.role !== "admin") {
     throw new AppError("Not authorized", 403);
   }
-  const { newPassword } = z.object({ newPassword: z.string().min(4) }).parse(req.body);
+  const { newPassword } = z.object({ newPassword: z.string().min(6) }).parse(req.body);
   const passwordHash = await bcrypt.hash(newPassword, 10);
   await prisma.user.update({ where: { id }, data: { passwordHash } });
+  await prisma.session.updateMany({
+    where: {
+      userId: id,
+      revokedAt: null,
+      ...(req.sessionId && req.user!.id === id ? { id: { not: req.sessionId } } : {}),
+    },
+    data: { revokedAt: new Date() },
+  });
   res.json({ success: true });
 });
 

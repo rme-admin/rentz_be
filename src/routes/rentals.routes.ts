@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
-import { requireAuth, requireAdminOrPerm, requirePortalPerm, hasUserPortalPerm } from "../middleware/auth";
+import { requireAuth, requireAdminOrPerm, requirePortalPerm, hasUserPortalPerm, requireRole } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
 import {
   computeRentalCost,
@@ -1217,7 +1217,7 @@ router.post("/:id/approve-return", requireAuth, async (req, res) => {
   res.json({ request: serializeRentalRequest(updated) });
 });
 
-router.post("/:id/simulate-extra-days", requireAuth, async (req, res) => {
+router.post("/:id/simulate-extra-days", requireAuth, requireRole("admin"), async (req, res) => {
   const id = String(req.params.id);
   const { extraDays } = z.object({ extraDays: z.number().int() }).parse(req.body);
 

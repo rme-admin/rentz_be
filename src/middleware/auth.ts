@@ -93,14 +93,45 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
         : Promise.resolve(null),
     ]);
 
-    if (!user || !user.isActive) {
+    if (!user || !user.isActive || user.deletedAt) {
       res.status(401).json({ error: "Account not found or deactivated" });
       return;
     }
 
-    if (decoded.sessionId && (!session || session.revokedAt !== null || session.expiresAt < new Date())) {
-      res.status(401).json({ error: "Session expired or revoked" });
-      return;
+    const inactivityMs = env.INACTIVITY_TIMEOUT_DAYS * 24 * 60 * 60 * 1000;
+    const now = new Date();
+
+    if (decoded.sessionId) {
+      if (!session || session.revokedAt !== null || session.expiresAt < now) {
+        res.status(401).json({ error: "Session expired or revoked" });
+        return;
+      }
+
+      if (now.getTime() - session.lastUsedAt.getTime() > inactivityMs) {
+        await prisma.session
+          .updateMany({
+            where: { id: session.id, revokedAt: null },
+            data: { revokedAt: now },
+          })
+          .catch(() => {});
+        res.status(401).json({
+          error: "Session expired due to 7 days of inactivity. Please sign in again.",
+        });
+        return;
+      }
+
+      // Slide session expiry and lastUsedAt at most once every 5 minutes during active use
+      if (now.getTime() - session.lastUsedAt.getTime() > 5 * 60 * 1000) {
+        void prisma.session
+          .updateMany({
+            where: { id: session.id, revokedAt: null },
+            data: {
+              lastUsedAt: now,
+              expiresAt: new Date(now.getTime() + inactivityMs),
+            },
+          })
+          .catch(() => {});
+      }
     }
 
     await hydrateUserRolePermissions(user);
@@ -111,6 +142,45 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   } catch {
     res.status(401).json({ error: "Invalid or expired access token" });
   }
+}
+
+export async function createDeviceSession(
+  user: Pick<User, "id" | "email" | "role">,
+  req: Request,
+  customDeviceName?: string
+) {
+  const refreshToken = generateRefreshToken();
+  const refreshTokenHash = hashRefreshToken(refreshToken);
+  const now = Date.now();
+  const expiresAt = new Date(
+    now + env.REFRESH_TOKEN_EXPIRES_DAYS * 24 * 60 * 60 * 1000
+  );
+  const userAgent = req.headers["user-agent"] || "";
+  const ipAddress =
+    (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() ||
+    req.socket.remoteAddress ||
+    "unknown";
+
+  const session = await prisma.session.create({
+    data: {
+      userId: user.id,
+      refreshTokenHash,
+      deviceName: customDeviceName || parseDeviceName(userAgent),
+      userAgent,
+      ipAddress,
+      expiresAt,
+      lastUsedAt: new Date(now),
+    },
+  });
+
+  const accessToken = signAccessToken(user, session.id);
+
+  return {
+    accessToken,
+    refreshToken,
+    sessionId: session.id,
+    expiresAt: session.expiresAt.toISOString(),
+  };
 }
 
 export type HydratableUser = User & {
@@ -183,8 +253,13 @@ export function requireRole(...roles: UserRole[]) {
       return;
     }
 
-    // Allow employee role on admin-protected endpoints if their RbacRole grants access
-    if (req.user.role === "employee" && roles.includes("admin")) {
+    // Allow employee role on admin-protected endpoints ONLY when their RbacRole grants matching apiPattern
+    if (
+      req.user.role === "employee" &&
+      roles.includes("admin") &&
+      !req.originalUrl.startsWith("/api/database") &&
+      !req.originalUrl.startsWith("/api/rbac")
+    ) {
       const userWithRole = req.user as typeof req.user & {
         rbacRole?: { permissions: unknown } | null;
       };
@@ -196,12 +271,6 @@ export function requireRole(...roles: UserRole[]) {
         return;
       }
       if (perms.length > 0) {
-        // Allow GET bootstrap/read endpoints needed to render permitted dashboard pages,
-        // or check explicit apiPattern match
-        if (req.method === "GET" && !req.originalUrl.startsWith("/api/rbac")) {
-          next();
-          return;
-        }
         const matchedPerms = await prisma.rbacPermission.findMany({
           where: { key: { in: perms } },
         });
