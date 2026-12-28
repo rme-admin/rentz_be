@@ -4,6 +4,7 @@ import type {
   PickupHub,
   ItemPickupHub,
   RentalRequest,
+  ItemReview,
 } from "../../generated/prisma/client";
 import { prisma } from "../config/prisma";
 
@@ -333,9 +334,14 @@ export function serializeUserForClient(user: UserWithRbac, maskRules?: EkycMaskR
   return serializeUserWithOptions(user, { viewerRole: "user", maskRules });
 }
 
+export type ItemReviewWithUser = ItemReview & {
+  user?: Pick<User, "firstName" | "lastName"> | null;
+};
+
 export type ItemWithRelations = Item & {
   owner?: User | null;
   pickupHubs?: (ItemPickupHub & { hub: PickupHub })[];
+  reviews?: ItemReviewWithUser[];
 };
 
 export function serializeItem(item: ItemWithRelations) {
@@ -400,12 +406,24 @@ export function serializeItem(item: ItemWithRelations) {
       linkedHubId: item.owner?.linkedHubId ?? undefined,
     },
     featured: item.featured,
+    reviews: Array.isArray(item.reviews)
+      ? item.reviews.map((rev) => ({
+          id: rev.id,
+          rating: rev.rating,
+          comment: rev.comment ?? null,
+          reviewerName: rev.user
+            ? `${rev.user.firstName} ${rev.user.lastName}`.trim() || "Verified Renter"
+            : "Verified Renter",
+          createdAt: rev.createdAt.toISOString(),
+        }))
+      : undefined,
     createdAt: item.createdAt.toISOString(),
   };
 }
 
 export type RentalRequestWithRelations = RentalRequest & {
   renter?: User | null;
+  review?: ItemReview | null;
 };
 
 export function serializeRentalRequest(
@@ -473,6 +491,14 @@ export function serializeRentalRequest(
     returnDetails: req.returnDetails ?? undefined,
     simulatedExtraDays: req.simulatedExtraDays,
     quantity: req.quantity,
+    customerReview: req.review
+      ? {
+          id: req.review.id,
+          rating: req.review.rating,
+          comment: req.review.comment ?? null,
+          createdAt: req.review.createdAt.toISOString(),
+        }
+      : null,
     createdAt: req.createdAt.toISOString(),
   };
 }

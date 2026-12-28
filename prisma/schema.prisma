@@ -81,6 +81,7 @@ model User {
   sessions        Session[]
   ekycRecords     EkycRecord[]
   draftOrders     DraftOrder[]
+  itemReviews     ItemReview[]
 
   @@map("users")
 }
@@ -151,7 +152,7 @@ model Item {
   lateFeeDailyPercent Float           @default(1.5)
   lateFeePerDay       Float
   stock               Int             @default(1)
-  rating              Float           @default(5.0)
+  rating              Float           @default(0)
   reviewCount         Int             @default(0)
   condition           String          @default("Like New")
   fulfillment         String          @default("both")
@@ -174,6 +175,7 @@ model Item {
   pickupHubs          ItemPickupHub[]
   rentalRequests      RentalRequest[]
   wishlistItems       WishlistItem[]
+  reviews             ItemReview[]
 
   @@index([category])
   @@index([status])
@@ -220,6 +222,8 @@ model RentalRequest {
   deletedBy            String?
   createdAt            DateTime     @default(now())
   updatedAt            DateTime     @updatedAt
+
+  review               ItemReview?
 
   @@index([renterId])
   @@index([itemId])
@@ -407,4 +411,22 @@ model DatabaseBackupLog {
 
   @@index([createdAt])
   @@map("database_backup_logs")
+}
+
+model ItemReview {
+  id              String        @id @default(cuid())
+  itemId          String
+  item            Item          @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  rentalRequestId String        @unique
+  rentalRequest   RentalRequest @relation(fields: [rentalRequestId], references: [id], onDelete: Cascade)
+  userId          String
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  rating          Int
+  comment         String?       @db.Text
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([itemId])
+  @@index([userId])
+  @@map("item_reviews")
 }

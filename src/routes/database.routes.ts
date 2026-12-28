@@ -353,9 +353,16 @@ router.post("/reset", requireAuth, requireRole("admin"), async (req, res) => {
     }
 
     if (selected.has("orders") || selected.has("items")) {
+      await tx.itemReview.deleteMany();
       await tx.rentalRequest.deleteMany();
+      clearedTables.add("item_reviews");
       clearedTables.add("rental_requests");
     } else if (selected.has("users")) {
+      await tx.itemReview.deleteMany({
+        where: {
+          OR: [{ user: keepUserFilter }, { item: { owner: keepUserFilter } }],
+        },
+      });
       await tx.rentalRequest.deleteMany({
         where: {
           OR: [{ renter: keepUserFilter }, { item: { owner: keepUserFilter } }],

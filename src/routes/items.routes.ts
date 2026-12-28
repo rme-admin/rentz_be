@@ -109,7 +109,49 @@ router.get("/", async (req, res) => {
     orderBy: [{ featured: "desc" }, { createdAt: "desc" }],
   });
 
+  const getEffectiveDailyPrice = (ratesVal: unknown): number => {
+    const r = (ratesVal || {}) as {
+      daily?: number;
+      weekly?: number;
+      monthly?: number;
+      hourly?: number;
+    };
+    if (typeof r.daily === "number" && r.daily > 0) return r.daily;
+    if (typeof r.weekly === "number" && r.weekly > 0) return Math.round(r.weekly / 7);
+    if (typeof r.monthly === "number" && r.monthly > 0) return Math.round(r.monthly / 30);
+    if (typeof r.hourly === "number" && r.hourly > 0) return Math.round(r.hourly * 24);
+    return 0;
+  };
+
   let serialized = items.map(serializeItem);
+
+  const minPriceParam = req.query.minPrice != null ? Number(req.query.minPrice) : null;
+  const maxPriceParam = req.query.maxPrice != null ? Number(req.query.maxPrice) : null;
+  const minRatingParam = req.query.minRating != null ? Number(req.query.minRating) : null;
+
+  if (
+    (minPriceParam !== null && Number.isFinite(minPriceParam)) ||
+    (maxPriceParam !== null && Number.isFinite(maxPriceParam)) ||
+    (minRatingParam !== null && Number.isFinite(minRatingParam))
+  ) {
+    serialized = serialized.filter((it) => {
+      const price = getEffectiveDailyPrice(it.rates);
+      if (minPriceParam !== null && Number.isFinite(minPriceParam) && price < minPriceParam) {
+        return false;
+      }
+      if (maxPriceParam !== null && Number.isFinite(maxPriceParam) && price > maxPriceParam) {
+        return false;
+      }
+      if (
+        minRatingParam !== null &&
+        Number.isFinite(minRatingParam) &&
+        Number((it.rating || 0).toFixed(1)) < minRatingParam
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }
 
   if (search) {
     const q = String(search).toLowerCase().trim();
@@ -140,9 +182,19 @@ router.get("/", async (req, res) => {
       .sort((a, b) => b.score - a.score);
     serialized = scored.map((x) => x.it);
   } else if (sort === "price_asc") {
-    serialized.sort((a, b) => ((a.rates as { daily?: number })?.daily || 0) - ((b.rates as { daily?: number })?.daily || 0));
+    serialized.sort(
+      (a, b) => getEffectiveDailyPrice(a.rates) - getEffectiveDailyPrice(b.rates)
+    );
   } else if (sort === "price_desc") {
-    serialized.sort((a, b) => ((b.rates as { daily?: number })?.daily || 0) - ((a.rates as { daily?: number })?.daily || 0));
+    serialized.sort(
+      (a, b) => getEffectiveDailyPrice(b.rates) - getEffectiveDailyPrice(a.rates)
+    );
+  } else if (sort === "rating") {
+    serialized.sort(
+      (a, b) =>
+        (b.rating || 0) - (a.rating || 0) ||
+        (b.reviewCount || 0) - (a.reviewCount || 0)
+    );
   } else {
     // Recommended (featured) items first, then newest
     serialized.sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)));
@@ -221,6 +273,8 @@ router.post(
           lateFeeDailyPercent: 1.5,
           lateFeePerDay: Math.round(r.safetyDeposit * 0.015),
           stock: r.stock,
+          rating: 0,
+          reviewCount: 0,
           condition: r.condition,
           fulfillment: r.fulfillment,
           hasHomeDelivery: r.fulfillment !== "pickup",
@@ -257,6 +311,13 @@ router.get("/:idOrSlug", async (req, res) => {
     include: {
       owner: true,
       pickupHubs: { include: { hub: true } },
+      reviews: {
+        include: {
+          user: { select: { firstName: true, lastName: true } },
+        },
+        orderBy: { createdAt: "desc" },
+        take: 30,
+      },
     },
   });
 
@@ -341,8 +402,8 @@ router.post("/", requireAuth, async (req, res) => {
       lateFeeDailyPercent: data.lateFeeDailyPercent,
       lateFeePerDay: data.lateFeePerDay,
       stock: data.stock,
-      rating: 5.0,
-      reviewCount: 1,
+      rating: 0,
+      reviewCount: 0,
       condition: data.condition,
       fulfillment: data.fulfillment,
       hasHomeDelivery: data.hasHomeDelivery ?? data.fulfillment !== "pickup",

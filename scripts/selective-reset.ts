@@ -165,6 +165,7 @@ async function run() {
   await prisma.$transaction(async (tx) => {
     await tx.draftOrder.deleteMany();
     await tx.wishlistItem.deleteMany();
+    await tx.itemReview.deleteMany();
     await tx.rentalRequest.deleteMany();
     await tx.itemPickupHub.deleteMany();
     await tx.item.deleteMany();

@@ -210,7 +210,7 @@ router.get("/", requireAuth, async (req, res) => {
 
   const requests = await prisma.rentalRequest.findMany({
     where,
-    include: { renter: true },
+    include: { renter: true, review: true },
     orderBy: { createdAt: "desc" },
   });
 
@@ -232,7 +232,7 @@ router.get("/:id", requireAuth, async (req, res) => {
   const id = String(req.params.id);
   const request = await prisma.rentalRequest.findUnique({
     where: { id },
-    include: { renter: true, item: true },
+    include: { renter: true, item: true, review: true },
   });
 
   if (!request || request.deletedAt) {
@@ -1282,6 +1282,89 @@ router.post("/:id/simulate-extra-days", requireAuth, async (req, res) => {
   });
 
   res.json({ request: serializeRentalRequest(updated) });
+});
+
+router.post("/:id/rate", requireAuth, async (req, res) => {
+  const id = String(req.params.id);
+  const { rating, comment } = z
+    .object({
+      rating: z.number().int().min(1).max(5),
+      comment: z.string().max(1000).optional(),
+    })
+    .parse(req.body);
+
+  const existing = await prisma.rentalRequest.findUnique({
+    where: { id },
+    include: { item: true, renter: true, review: true },
+  });
+
+  if (!existing || existing.deletedAt) {
+    throw new AppError("Rental request not found", 404);
+  }
+  if (existing.renterId !== req.user!.id) {
+    throw new AppError("Only the customer who rented this item can submit a rating.", 403);
+  }
+  if (existing.status !== "COMPLETED") {
+    throw new AppError(
+      "You can rate this product only after returning it and completing settlement.",
+      400
+    );
+  }
+
+  const trimmedComment = comment?.trim() ? comment.trim() : null;
+
+  const result = await prisma.$transaction(async (tx) => {
+    const review = await tx.itemReview.upsert({
+      where: { rentalRequestId: existing.id },
+      update: {
+        rating,
+        comment: trimmedComment,
+      },
+      create: {
+        itemId: existing.itemId,
+        rentalRequestId: existing.id,
+        userId: req.user!.id,
+        rating,
+        comment: trimmedComment,
+      },
+    });
+
+    const stats = await tx.itemReview.aggregate({
+      where: { itemId: existing.itemId },
+      _avg: { rating: true },
+      _count: { id: true },
+    });
+
+    const avgRating = Number((stats._avg.rating || 0).toFixed(1));
+    const reviewCount = stats._count.id;
+
+    await tx.item.update({
+      where: { id: existing.itemId },
+      data: {
+        rating: avgRating,
+        reviewCount,
+      },
+    });
+
+    const updatedRequest = await tx.rentalRequest.findUnique({
+      where: { id: existing.id },
+      include: { renter: true, review: true },
+    });
+
+    return { review, avgRating, reviewCount, updatedRequest };
+  });
+
+  res.status(201).json({
+    review: {
+      id: result.review.id,
+      rating: result.review.rating,
+      comment: result.review.comment,
+      createdAt: result.review.createdAt.toISOString(),
+    },
+    itemRating: result.avgRating,
+    itemReviewCount: result.reviewCount,
+    request: result.updatedRequest ? serializeRentalRequest(result.updatedRequest) : undefined,
+  });
 });
 
 router.delete("/:id", requireAuth, requireAdminOrPerm("orders-delete", "orders-hard-delete"), async (req, res) => {
