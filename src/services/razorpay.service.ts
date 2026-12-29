@@ -36,7 +36,11 @@ function hasRealRazorpayKeys(cfg: RazorpayDbConfig): boolean {
   );
 }
 
-export async function createRazorpayOrder(amountInr: number, receipt: string) {
+export async function createRazorpayOrder(
+  amountInr: number,
+  receipt: string,
+  notes?: Record<string, string>
+) {
   const cfg = await getRazorpayConfigFromDb();
   const amountPaise = Math.round(amountInr * 100);
 
@@ -52,7 +56,8 @@ export async function createRazorpayOrder(amountInr: number, receipt: string) {
       body: JSON.stringify({
         amount: amountPaise,
         currency: cfg.currency || "INR",
-        receipt,
+        receipt: String(receipt || "rz").slice(0, 40),
+        ...(notes ? { notes } : {}),
       }),
     });
 
@@ -95,4 +100,67 @@ export async function verifyRazorpaySignature(
     .update(`${orderId}|${paymentId}`)
     .digest("hex");
   return expected === signature;
+}
+
+export async function verifyRazorpayWebhookSignature(
+  rawBody: string | Buffer,
+  signature: string
+): Promise<boolean> {
+  const cfg = await getRazorpayConfigFromDb();
+  if (!cfg.webhookSecret) return false;
+  const expected = crypto
+    .createHmac("sha256", cfg.webhookSecret)
+    .update(rawBody)
+    .digest("hex");
+  return expected === signature;
+}
+
+export async function createRazorpayRefund(
+  paymentId: string,
+  amountInr: number,
+  notes?: Record<string, string>
+): Promise<{ refundId: string; status: string; amountInr: number; simulated?: boolean }> {
+  const cfg = await getRazorpayConfigFromDb();
+  const amountPaise = Math.round(amountInr * 100);
+  if (amountPaise <= 0) {
+    throw new Error("Refund amount must be positive");
+  }
+
+  if (hasRealRazorpayKeys(cfg) && paymentId.startsWith("pay_")) {
+    const auth = Buffer.from(`${cfg.keyId}:${cfg.keySecret}`).toString("base64");
+    const response = await fetch(
+      `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/refund`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${auth}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          amount: amountPaise,
+          speed: "normal",
+          ...(notes ? { notes } : {}),
+        }),
+      }
+    );
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Razorpay refund failed: ${errText}`);
+    }
+
+    const refund = (await response.json()) as { id: string; status: string; amount: number };
+    return {
+      refundId: refund.id,
+      status: refund.status || "processed",
+      amountInr: Math.round((refund.amount || amountPaise) / 100),
+    };
+  }
+
+  return {
+    refundId: `rfnd_SIM_${Date.now()}`,
+    status: "processed",
+    amountInr,
+    simulated: true,
+  };
 }

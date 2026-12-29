@@ -28,6 +28,7 @@ import lenderRoutes from "./routes/lender.routes";
 import cronRoutes from "./routes/cron.routes";
 import trashRoutes from "./routes/trash.routes";
 import databaseRoutes from "./routes/database.routes";
+import reportsRoutes from "./routes/reports.routes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -54,7 +55,14 @@ if (!env.ON_APPSAIL) {
     })
   );
 }
-app.use(express.json({ limit: "60mb" }));
+app.use(
+  express.json({
+    limit: "60mb",
+    verify: (req, _res, buf) => {
+      (req as typeof req & { rawBody?: Buffer }).rawBody = buf;
+    },
+  })
+);
 app.use(requestContextMiddleware);
 app.use(morgan(env.NODE_ENV === "development" ? "dev" : "combined"));
 app.use(restorePublicFiles);
@@ -88,6 +96,7 @@ app.use("/api/lender", lenderRoutes);
 app.use("/api/cron", cronRoutes);
 app.use("/api/trash", trashRoutes);
 app.use("/api/database", databaseRoutes);
+app.use("/api/reports", reportsRoutes);
 
 app.use((_req, res) => {
   res.status(404).json({ error: "Route not found" });

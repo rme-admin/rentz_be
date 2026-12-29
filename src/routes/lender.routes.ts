@@ -17,6 +17,11 @@ import {
   serializeUser,
   serializeUserForClient,
 } from "../utils/serializers";
+import {
+  computeFinancialReports,
+  normalizePayoutConfig,
+  PayoutMethodEntry,
+} from "./reports.routes";
 
 const router = Router();
 
@@ -203,5 +208,244 @@ router.put(
     res.json({ requireLenderListingApproval });
   }
 );
+
+// GET /api/lender/wallet — Lender earnings, yet-to-credit, available wallet balance, payout methods & withdrawal history
+router.get("/wallet", requireAuth, requirePortalPerm("lender-portal-dashboard"), async (req, res) => {
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.id },
+    select: { id: true, payoutConfig: true },
+  });
+  const norm = normalizePayoutConfig(user?.payoutConfig);
+  const primaryMethod =
+    norm.methods.find((m) => m.id === norm.primaryId) || norm.methods[0] || null;
+  const report = await computeFinancialReports(req.user!.id);
+  const myBalance = report.lenderBalances.find((l) => l.lenderId === req.user!.id) || {
+    lenderId: req.user!.id,
+    completedOrders: 0,
+    activeOrders: 0,
+    yetToCredit: 0,
+    totalEarned: 0,
+    totalWithdrawn: 0,
+    pendingWithdrawal: 0,
+    availableBalance: 0,
+  };
+
+  res.json({
+    commissionPercent: report.commissionPercent,
+    yetToCredit: myBalance.yetToCredit,
+    availableBalance: myBalance.availableBalance,
+    totalEarned: myBalance.totalEarned,
+    totalWithdrawn: myBalance.totalWithdrawn,
+    pendingWithdrawal: myBalance.pendingWithdrawal,
+    completedOrders: myBalance.completedOrders,
+    activeOrders: myBalance.activeOrders,
+    payoutMethod: primaryMethod,
+    payoutMethods: norm.methods,
+    primaryPayoutMethodId: norm.primaryId,
+    payoutRequests: report.payoutRequests,
+  });
+});
+
+const upiMethodSchema = z.object({
+  mode: z.literal("UPI"),
+  upiId: z.string().trim().min(4).refine((v) => v.includes("@"), "Enter a valid UPI ID (e.g. name@okaxis)"),
+  linkedPhone: z.string().trim().min(10, "Enter linked mobile number (at least 10 digits)"),
+  setPrimary: z.boolean().optional(),
+});
+
+const bankMethodSchema = z
+  .object({
+    mode: z.literal("BANK"),
+    beneficiaryName: z.string().trim().min(2, "Beneficiary name is required"),
+    accountNumber: z.string().trim().min(6, "Account number is too short"),
+    confirmAccountNumber: z.string().trim().min(6),
+    ifsc: z.string().trim().toUpperCase().regex(/^[A-Z]{4}0[A-Z0-9]{6}$/, "Enter a valid 11-character IFSC code"),
+    branchName: z.string().trim().min(2, "Branch name is required"),
+    setPrimary: z.boolean().optional(),
+  })
+  .refine((d) => d.accountNumber === d.confirmAccountNumber, {
+    message: "Account number and Confirm Account number do not match",
+    path: ["confirmAccountNumber"],
+  });
+
+// POST /api/lender/payout-methods — Add a new UPI or Bank Account payout method (set primary if first or requested)
+router.post("/payout-methods", requireAuth, requirePortalPerm("lender-portal-dashboard"), async (req, res) => {
+  const parsed = z.union([upiMethodSchema, bankMethodSchema]).parse(req.body);
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.id },
+    select: { id: true, payoutConfig: true },
+  });
+  const norm = normalizePayoutConfig(user?.payoutConfig);
+  const newId = `pm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const newEntry: PayoutMethodEntry =
+    parsed.mode === "UPI"
+      ? {
+          id: newId,
+          mode: "UPI",
+          upiId: parsed.upiId,
+          linkedPhone: parsed.linkedPhone,
+          createdAt: new Date().toISOString(),
+        }
+      : {
+          id: newId,
+          mode: "BANK",
+          beneficiaryName: parsed.beneficiaryName,
+          accountNumber: parsed.accountNumber,
+          ifsc: parsed.ifsc,
+          branchName: parsed.branchName,
+          createdAt: new Date().toISOString(),
+        };
+
+  const nextMethods = [...norm.methods, newEntry];
+  const nextPrimaryId =
+    parsed.setPrimary || !norm.primaryId || norm.methods.length === 0
+      ? newId
+      : norm.primaryId;
+
+  const updatedConfig = { methods: nextMethods, primaryId: nextPrimaryId };
+  await prisma.user.update({
+    where: { id: req.user!.id },
+    data: { payoutConfig: updatedConfig as object },
+  });
+
+  res.status(201).json({
+    payoutMethods: nextMethods,
+    primaryPayoutMethodId: nextPrimaryId,
+    payoutMethod: nextMethods.find((m) => m.id === nextPrimaryId) || newEntry,
+  });
+});
+
+// PATCH /api/lender/payout-methods/:id/primary — Set one saved payout method as primary
+router.patch("/payout-methods/:id/primary", requireAuth, requirePortalPerm("lender-portal-dashboard"), async (req, res) => {
+  const methodId = String(req.params.id);
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.id },
+    select: { id: true, payoutConfig: true },
+  });
+  const norm = normalizePayoutConfig(user?.payoutConfig);
+  if (!norm.methods.some((m) => m.id === methodId)) {
+    throw new AppError("Payout method not found", 404);
+  }
+  const updatedConfig = { methods: norm.methods, primaryId: methodId };
+  await prisma.user.update({
+    where: { id: req.user!.id },
+    data: { payoutConfig: updatedConfig as object },
+  });
+  res.json({
+    payoutMethods: norm.methods,
+    primaryPayoutMethodId: methodId,
+  });
+});
+
+// DELETE /api/lender/payout-methods/:id — Remove a saved payout method
+router.delete("/payout-methods/:id", requireAuth, requirePortalPerm("lender-portal-dashboard"), async (req, res) => {
+  const methodId = String(req.params.id);
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.id },
+    select: { id: true, payoutConfig: true },
+  });
+  const norm = normalizePayoutConfig(user?.payoutConfig);
+  const nextMethods = norm.methods.filter((m) => m.id !== methodId);
+  if (nextMethods.length === norm.methods.length) {
+    throw new AppError("Payout method not found", 404);
+  }
+  const nextPrimaryId =
+    norm.primaryId === methodId ? nextMethods[0]?.id || null : norm.primaryId;
+  const updatedConfig = { methods: nextMethods, primaryId: nextPrimaryId };
+  await prisma.user.update({
+    where: { id: req.user!.id },
+    data: { payoutConfig: updatedConfig as object },
+  });
+  res.json({
+    payoutMethods: nextMethods,
+    primaryPayoutMethodId: nextPrimaryId,
+  });
+});
+
+// PUT /api/lender/payout-method — Backward-compatible add/update primary method
+router.put("/payout-method", requireAuth, requirePortalPerm("lender-portal-dashboard"), async (req, res) => {
+  const parsed = z.union([upiMethodSchema, bankMethodSchema]).parse(req.body);
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.id },
+    select: { id: true, payoutConfig: true },
+  });
+  const norm = normalizePayoutConfig(user?.payoutConfig);
+  const newId = `pm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const entry: PayoutMethodEntry =
+    parsed.mode === "UPI"
+      ? {
+          id: newId,
+          mode: "UPI",
+          upiId: parsed.upiId,
+          linkedPhone: parsed.linkedPhone,
+          createdAt: new Date().toISOString(),
+        }
+      : {
+          id: newId,
+          mode: "BANK",
+          beneficiaryName: parsed.beneficiaryName,
+          accountNumber: parsed.accountNumber,
+          ifsc: parsed.ifsc,
+          branchName: parsed.branchName,
+          createdAt: new Date().toISOString(),
+        };
+
+  const nextMethods = [...norm.methods, entry];
+  const updatedConfig = { methods: nextMethods, primaryId: newId };
+
+  await prisma.user.update({
+    where: { id: req.user!.id },
+    data: { payoutConfig: updatedConfig as object },
+  });
+
+  res.json({ payoutMethod: entry, payoutMethods: nextMethods, primaryPayoutMethodId: newId });
+});
+
+// POST /api/lender/payout-requests — Request withdrawal using Primary (or specified) payout method
+router.post("/payout-requests", requireAuth, requirePortalPerm("lender-portal-dashboard"), async (req, res) => {
+  const { amount, methodId } = z
+    .object({
+      amount: z.number().positive("Withdrawal amount must be greater than ₹0"),
+      methodId: z.string().optional(),
+    })
+    .parse(req.body);
+
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.id },
+    select: { id: true, payoutConfig: true },
+  });
+  const norm = normalizePayoutConfig(user?.payoutConfig);
+  const targetMethod =
+    (methodId ? norm.methods.find((m) => m.id === methodId) : null) ||
+    norm.methods.find((m) => m.id === norm.primaryId) ||
+    norm.methods[0];
+
+  if (!targetMethod) {
+    throw new AppError("Please add and select a Primary UPI or Bank Account payout method before requesting withdrawal.", 400);
+  }
+
+  const report = await computeFinancialReports(req.user!.id);
+  const myBalance = report.lenderBalances.find((l) => l.lenderId === req.user!.id);
+  const available = myBalance?.availableBalance ?? 0;
+
+  if (amount > available) {
+    throw new AppError(
+      `Requested amount ₹${amount} exceeds available wallet balance ₹${available}.`,
+      400
+    );
+  }
+
+  const created = await prisma.payoutRequest.create({
+    data: {
+      lenderId: req.user!.id,
+      amount,
+      method: targetMethod.mode,
+      payoutDetails: targetMethod as unknown as object,
+      status: "REQUESTED",
+    },
+  });
+
+  res.status(201).json({ payoutRequest: created });
+});
 
 export default router;

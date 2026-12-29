@@ -9,7 +9,11 @@ import {
   computeInclusiveDays,
   ItemRates,
 } from "../utils/rates";
-import { verifyRazorpaySignature } from "../services/razorpay.service";
+import {
+  createRazorpayRefund,
+  getRazorpayConfigFromDb,
+  verifyRazorpaySignature,
+} from "../services/razorpay.service";
 import { resolveDeleteAction } from "../utils/deletePolicy";
 import {
   getEkycMaskRulesFromDb,
@@ -768,7 +772,7 @@ router.patch("/:id/review", requireAuth, async (req, res) => {
   const id = String(req.params.id);
   const { status, finalizedDeliveryFee, rejectionReason } = z
     .object({
-      status: z.enum(["APPROVED_AWAITING_PAYMENT", "REJECTED"]),
+      status: z.enum(["APPROVED_AWAITING_PAYMENT", "REJECTED", "ACTIVE"]),
       finalizedDeliveryFee: z.number().nonnegative().optional(),
       rejectionReason: z.string().optional(),
     })
@@ -791,11 +795,15 @@ router.patch("/:id/review", requireAuth, async (req, res) => {
   if (existing.item.ownerId !== req.user!.id && !isStaffAuthorized) {
     throw new AppError("Only the item owner or admin can review this request", 403);
   }
+  if (status === "ACTIVE" && !isStaffAuthorized) {
+    throw new AppError("Only administrators or authorized staff can manually activate a booking as paid", 403);
+  }
   if (!isStaffAuthorized && existing.item.ownerId === req.user!.id && !hasUserPortalPerm(req.user!, "lender-portal-dashboard")) {
     throw new AppError("Lender dashboard actions are currently restricted for your role.", 403);
   }
 
   const currentFinancials = existing.financials as Record<string, number>;
+  const existingPayment = (existing.payment as Record<string, unknown> | null) || {};
   const updatedFee =
     finalizedDeliveryFee !== undefined
       ? finalizedDeliveryFee
@@ -804,19 +812,38 @@ router.patch("/:id/review", requireAuth, async (req, res) => {
   // Upfront payable = Advance Deposit + Delivery Charge + Platform Fee (Rent is deducted on return)
   const totalAdvance = currentFinancials.safetyDeposit + updatedFee + platformFee;
 
-  const updated = await prisma.rentalRequest.update({
-    where: { id },
-    data: {
-      status,
-      finalizedDeliveryFee: updatedFee,
-      financials: {
-        ...currentFinancials,
-        deliveryFee: updatedFee,
-        totalAdvancePaid: totalAdvance,
+  const updated = await prisma.$transaction(async (tx) => {
+    if (status === "ACTIVE" && existing.status !== "ACTIVE") {
+      await tx.item.update({
+        where: { id: existing.itemId },
+        data: { stock: { decrement: existing.quantity } },
+      });
+    }
+    return tx.rentalRequest.update({
+      where: { id },
+      data: {
+        status,
+        finalizedDeliveryFee: updatedFee,
+        financials: {
+          ...currentFinancials,
+          deliveryFee: updatedFee,
+          totalAdvancePaid: totalAdvance,
+        },
+        ...(status === "ACTIVE"
+          ? {
+              payment: {
+                ...existingPayment,
+                paymentId: (existingPayment.paymentId as string) || `MANUAL_${Date.now()}`,
+                method: (existingPayment.method as string) || "Admin Marked Paid",
+                paidAt: (existingPayment.paidAt as string) || new Date().toISOString(),
+                verifiedByAdmin: true,
+              },
+            }
+          : {}),
+        rejectionReason: status === "REJECTED" ? rejectionReason ?? null : null,
       },
-      rejectionReason: status === "REJECTED" ? rejectionReason ?? null : null,
-    },
-    include: { renter: true },
+      include: { renter: true },
+    });
   });
 
   sendRentalStatusEmail({
@@ -826,9 +853,87 @@ router.patch("/:id/review", requireAuth, async (req, res) => {
     itemTitle: existing.item.title,
     status,
     note:
-      status === "APPROVED_AWAITING_PAYMENT"
-        ? `Approved! Please sign the agreement and pay ₹${totalAdvance} to activate your rental.`
-        : `Rejection reason: ${rejectionReason || "Not specified"}`,
+      status === "ACTIVE"
+        ? `Payment confirmed by RentZ admin! Your rental is now ACTIVE.`
+        : status === "APPROVED_AWAITING_PAYMENT"
+          ? `Approved! Please sign the agreement and pay ₹${totalAdvance} to activate your rental.`
+          : `Rejection reason: ${rejectionReason || "Not specified"}`,
+  }).catch(() => {});
+
+  res.json({ request: serializeRentalRequest(updated) });
+});
+
+router.post("/:id/mark-paid", requireAuth, async (req, res) => {
+  const id = String(req.params.id);
+  const { paymentId, method, note } = z
+    .object({
+      paymentId: z.string().optional(),
+      method: z.string().optional(),
+      note: z.string().optional(),
+    })
+    .parse(req.body || {});
+
+  const perms = Array.isArray((req.user as typeof req.user & { rbacRole?: { permissions?: unknown } })?.rbacRole?.permissions)
+    ? ((req.user as typeof req.user & { rbacRole?: { permissions?: string[] } }).rbacRole?.permissions ?? [])
+    : [];
+  const isStaffAuthorized =
+    req.user!.role === "admin" ||
+    (req.user!.role === "employee" && (perms.includes("*") || perms.includes("orders-edit")));
+  if (!isStaffAuthorized) {
+    throw new AppError("Only admin or authorized staff can mark an order as paid", 403);
+  }
+
+  const existing = await prisma.rentalRequest.findUnique({
+    where: { id },
+    include: { item: true, renter: true },
+  });
+  if (!existing) {
+    throw new AppError("Rental request not found", 404);
+  }
+  if (existing.status !== "APPROVED_AWAITING_PAYMENT") {
+    throw new AppError(`Only APPROVED_AWAITING_PAYMENT orders can be marked paid (current: ${existing.status})`, 400);
+  }
+
+  const currentFinancials = existing.financials as Record<string, number>;
+  const existingPayment = (existing.payment as Record<string, unknown> | null) || {};
+  const platformFee = Number(currentFinancials.platformFee || 0);
+  const deliveryFee = existing.finalizedDeliveryFee ?? currentFinancials.deliveryFee ?? 0;
+  const totalAdvance = (currentFinancials.safetyDeposit || 0) + deliveryFee + platformFee;
+
+  const updated = await prisma.$transaction(async (tx) => {
+    await tx.item.update({
+      where: { id: existing.itemId },
+      data: { stock: { decrement: existing.quantity } },
+    });
+    return tx.rentalRequest.update({
+      where: { id },
+      data: {
+        status: "ACTIVE",
+        financials: {
+          ...currentFinancials,
+          deliveryFee,
+          totalAdvancePaid: totalAdvance,
+        },
+        payment: {
+          ...existingPayment,
+          paymentId: paymentId?.trim() || `MANUAL_${Date.now()}`,
+          method: method?.trim() || "Direct / UPI / Cash (Marked Paid by Admin)",
+          paidAt: new Date().toISOString(),
+          verifiedByAdmin: true,
+          note: note?.trim() || undefined,
+        },
+      },
+      include: { renter: true },
+    });
+  });
+
+  sendRentalStatusEmail({
+    to: existing.renter.email,
+    renterName: `${existing.renter.firstName} ${existing.renter.lastName}`,
+    requestId: updated.id,
+    itemTitle: existing.item.title,
+    status: "ACTIVE",
+    note: `Advance payment of ₹${totalAdvance} confirmed by RentZ admin. Your rental is now ACTIVE!`,
   }).catch(() => {});
 
   res.json({ request: serializeRentalRequest(updated) });
@@ -1134,10 +1239,21 @@ router.post("/:id/extend", requireAuth, requireAdminOrPerm("orders-extend"), asy
 
 router.post("/:id/approve-return", requireAuth, async (req, res) => {
   const id = String(req.params.id);
-  const { damageDeduction, notes } = z
+  const { damageDeduction, damageItems, notes, collectedRentalAmount } = z
     .object({
       damageDeduction: z.number().nonnegative().default(0),
+      damageItems: z
+        .array(
+          z.object({
+            id: z.string(),
+            detail: z.string().min(1),
+            amount: z.number().nonnegative(),
+            proofUrl: z.string().optional(),
+          })
+        )
+        .optional(),
       notes: z.string().default(""),
+      collectedRentalAmount: z.number().nonnegative().optional(),
     })
     .parse(req.body);
 
@@ -1148,17 +1264,34 @@ router.post("/:id/approve-return", requireAuth, async (req, res) => {
   if (!existing) {
     throw new AppError("Rental request not found", 404);
   }
-  if (existing.item.ownerId !== req.user!.id && req.user!.role !== "admin") {
+  const perms = Array.isArray((req.user as typeof req.user & { rbacRole?: { permissions?: unknown } })?.rbacRole?.permissions)
+    ? ((req.user as typeof req.user & { rbacRole?: { permissions?: string[] } }).rbacRole?.permissions ?? [])
+    : [];
+  const isStaffSettler =
+    req.user!.role === "admin" ||
+    (req.user!.role === "employee" && (perms.includes("*") || perms.includes("orders-edit") || perms.includes("orders-settle")));
+
+  if (existing.item.ownerId !== req.user!.id && !isStaffSettler) {
     throw new AppError("Only the item owner or admin can approve return", 403);
   }
-  if (req.user!.role !== "admin" && !hasUserPortalPerm(req.user!, "lender-portal-dashboard")) {
+  if (!isStaffSettler && !hasUserPortalPerm(req.user!, "lender-portal-dashboard")) {
     throw new AppError("Lender dashboard actions are currently restricted for your role.", 403);
   }
 
   const financials = existing.financials as Record<string, number>;
   const existingReturn = (existing.returnDetails as Record<string, unknown> | null) || {};
+  const existingPayment = (existing.payment as Record<string, unknown> | null) || {};
   const returnDeliveryFee = Number(existingReturn.returnDeliveryFee || 0);
   const baseRental = financials.baseRental || 0;
+  // Admin/staff can override rent on early return (e.g. 5 days instead of 20 days); default collects full agreed rent
+  const effectiveRentToCollect =
+    isStaffSettler && collectedRentalAmount !== undefined
+      ? collectedRentalAmount
+      : baseRental;
+  const effectiveDamageDeduction =
+    damageItems && damageItems.length > 0
+      ? damageItems.reduce((sum, item) => sum + item.amount, 0)
+      : damageDeduction;
   const deliveryFee = financials.deliveryFee || 0;
   const platformFee = financials.platformFee || 0;
   const safetyDeposit = financials.safetyDeposit || 0;
@@ -1169,10 +1302,32 @@ router.post("/:id/approve-return", requireAuth, async (req, res) => {
     0,
     totalAdvancePaid - (safetyDeposit + deliveryFee + platformFee)
   );
-  const unpaidRental = Math.max(0, baseRental - alreadyPrepaidRent);
-  const totalDeductions = unpaidRental + latePenalty + damageDeduction + returnDeliveryFee;
+  const unpaidRental = Math.max(0, effectiveRentToCollect - alreadyPrepaidRent);
+  const totalDeductions = unpaidRental + latePenalty + effectiveDamageDeduction + returnDeliveryFee;
   const remainingDepositRefund = Math.max(0, safetyDeposit - totalDeductions);
   const balanceDue = Math.max(0, totalDeductions - safetyDeposit);
+
+  // Attempt automatic Razorpay escrow refund only when autoRefundDeposit is enabled and no damage dispute
+  let refundId: string | undefined;
+  let refundStatus: string = remainingDepositRefund > 0 ? "PENDING_ADMIN_RELEASE" : "NOT_APPLICABLE";
+  let refundProcessedAt: string | undefined;
+
+  if (remainingDepositRefund > 0) {
+    const rzpCfg = await getRazorpayConfigFromDb().catch(() => null);
+    const paymentId = typeof existingPayment.paymentId === "string" ? existingPayment.paymentId : "";
+    if (rzpCfg?.autoRefundDeposit && effectiveDamageDeduction === 0 && paymentId) {
+      try {
+        const refundRes = await createRazorpayRefund(paymentId, remainingDepositRefund, {
+          rentalRequestId: existing.id,
+        });
+        refundId = refundRes.refundId;
+        refundStatus = "PROCESSED";
+        refundProcessedAt = new Date().toISOString();
+      } catch {
+        refundStatus = "PENDING_ADMIN_RELEASE";
+      }
+    }
+  }
 
   const updated = await prisma.$transaction(async (tx) => {
     await tx.item.update({
@@ -1186,15 +1341,22 @@ router.post("/:id/approve-return", requireAuth, async (req, res) => {
         status: "COMPLETED",
         financials: {
           ...financials,
+          collectedRent: effectiveRentToCollect,
+          unpaidRentalDeducted: unpaidRental,
           refundAmount: remainingDepositRefund,
           balanceDue,
+          refundStatus,
+          ...(refundId ? { refundId } : {}),
+          ...(refundProcessedAt ? { refundProcessedAt } : {}),
         },
         returnDetails: {
           ...existingReturn,
           returnRequestedAt:
             (existingReturn.returnRequestedAt as string) || new Date().toISOString(),
           returnApprovedAt: new Date().toISOString(),
-          damageDeduction,
+          damageDeduction: effectiveDamageDeduction,
+          ...(damageItems && damageItems.length > 0 ? { damageItems } : {}),
+          collectedRentalAmount: effectiveRentToCollect,
           notes,
         },
       },
@@ -1210,11 +1372,83 @@ router.post("/:id/approve-return", requireAuth, async (req, res) => {
     status: "COMPLETED",
     note:
       balanceDue > 0
-        ? `Return settled! Total charges exceeded deposit by ₹${balanceDue}. ${notes}`
-        : `Return settled! Refund amount: ₹${remainingDepositRefund}. ${notes}`,
+        ? `Return settled! Rent ₹${unpaidRental} + charges exceeded deposit by ₹${balanceDue}. ${notes}`
+        : `Return settled! Rent ₹${unpaidRental} deducted; deposit refund amount: ₹${remainingDepositRefund} (${refundStatus === "PROCESSED" ? `Razorpay Refund ${refundId || ""} initiated` : "pending release"}). ${notes}`,
   }).catch(() => {});
 
   res.json({ request: serializeRentalRequest(updated) });
+});
+
+router.post("/:id/refund", requireAuth, async (req, res) => {
+  const id = String(req.params.id);
+  const { amount } = z
+    .object({
+      amount: z.number().positive().optional(),
+    })
+    .parse(req.body || {});
+
+  const perms = Array.isArray((req.user as typeof req.user & { rbacRole?: { permissions?: unknown } })?.rbacRole?.permissions)
+    ? ((req.user as typeof req.user & { rbacRole?: { permissions?: string[] } }).rbacRole?.permissions ?? [])
+    : [];
+  const isStaffSettler =
+    req.user!.role === "admin" ||
+    (req.user!.role === "employee" && (perms.includes("*") || perms.includes("orders-settle")));
+  if (!isStaffSettler) {
+    throw new AppError("Only administrators or authorized staff can release Razorpay refunds", 403);
+  }
+
+  const existing = await prisma.rentalRequest.findUnique({
+    where: { id },
+    include: { item: true, renter: true },
+  });
+  if (!existing) {
+    throw new AppError("Rental request not found", 404);
+  }
+
+  const fin = (existing.financials as Record<string, unknown>) || {};
+  const existingPayment = (existing.payment as Record<string, unknown> | null) || {};
+  const paymentId = typeof existingPayment.paymentId === "string" ? existingPayment.paymentId : "";
+  if (!paymentId) {
+    throw new AppError("No Razorpay payment ID recorded for this booking", 400);
+  }
+  if (fin.refundStatus === "PROCESSED") {
+    throw new AppError(`Refund ${String(fin.refundId || "")} has already been processed`, 400);
+  }
+
+  const refundAmt = amount ?? Number(fin.refundAmount || 0);
+  if (refundAmt <= 0 || refundAmt > Number(fin.safetyDeposit || 0)) {
+    throw new AppError("Refund amount must be positive and within the held safety deposit", 400);
+  }
+
+  const refundRes = await createRazorpayRefund(paymentId, refundAmt, {
+    rentalRequestId: existing.id,
+  });
+
+  const updated = await prisma.rentalRequest.update({
+    where: { id },
+    data: {
+      financials: {
+        ...fin,
+        refundAmount: refundAmt,
+        refundId: refundRes.refundId,
+        refundStatus: "PROCESSED",
+        refundProcessedAt: new Date().toISOString(),
+        refundSimulated: Boolean(refundRes.simulated),
+      },
+    },
+    include: { renter: true },
+  });
+
+  sendRentalStatusEmail({
+    to: existing.renter.email,
+    renterName: `${existing.renter.firstName} ${existing.renter.lastName}`,
+    requestId: updated.id,
+    itemTitle: existing.item.title,
+    status: updated.status,
+    note: `Advance refund of ₹${refundAmt} has been processed via Razorpay (${refundRes.refundId}).`,
+  }).catch(() => {});
+
+  res.json({ request: serializeRentalRequest(updated), refund: refundRes });
 });
 
 router.post("/:id/simulate-extra-days", requireAuth, requireRole("admin"), async (req, res) => {
