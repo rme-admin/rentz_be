@@ -113,6 +113,11 @@ const DEFAULT_PERMISSIONS = [
   { key: "access-permissions-soft-delete", label: "Action: Soft Delete Permission Registry Entry", pageKey: "access-permissions", apiPattern: "/api/rbac" },
   { key: "access-permissions-restore", label: "Action: Restore Soft-Deleted Permission", pageKey: "access-permissions", apiPattern: "/api/rbac" },
   { key: "access-permissions-hard-delete", label: "Action: Hard Delete Permission Registry Entry", pageKey: "access-permissions", apiPattern: "/api/rbac" },
+  { key: "reports-view", label: "Reports & Earnings (View All Reports)", pageKey: "reports-earnings", apiPattern: "/api/reports" },
+  { key: "reports-orders", label: "Reports: Order Reports & Excel Export", pageKey: "reports-orders", apiPattern: "/api/reports" },
+  { key: "reports-lenders", label: "Reports: Lender Wallets & Balances", pageKey: "reports-lenders", apiPattern: "/api/reports" },
+  { key: "reports-earnings", label: "Reports: Hub Earnings & Commission Summary", pageKey: "reports-earnings", apiPattern: "/api/reports" },
+  { key: "reports-payouts-action", label: "Action: Approve / Mark Paid / Reject Lender Payouts", pageKey: "reports-lenders", apiPattern: "/api/reports" },
 ];
 
 export const DEFAULT_USER_PORTAL_PERMS = [

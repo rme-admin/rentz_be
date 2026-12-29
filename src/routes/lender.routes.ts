@@ -209,8 +209,13 @@ router.put(
   }
 );
 
-// GET /api/lender/wallet — Lender earnings, yet-to-credit, available wallet balance, payout methods & withdrawal history
+// GET /api/lender/wallet — Lender earnings, yet-to-credit, available wallet balance, payout methods, ledger & growth series
 router.get("/wallet", requireAuth, requirePortalPerm("lender-portal-dashboard"), async (req, res) => {
+  const from = typeof req.query.from === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from) ? req.query.from : undefined;
+  const to = typeof req.query.to === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to) ? req.query.to : undefined;
+  const rawGroup = typeof req.query.groupBy === "string" ? req.query.groupBy : "monthly";
+  const groupBy = rawGroup === "daily" || rawGroup === "weekly" || rawGroup === "monthly" ? rawGroup : "monthly";
+
   const user = await prisma.user.findUnique({
     where: { id: req.user!.id },
     select: { id: true, payoutConfig: true },
@@ -218,7 +223,7 @@ router.get("/wallet", requireAuth, requirePortalPerm("lender-portal-dashboard"),
   const norm = normalizePayoutConfig(user?.payoutConfig);
   const primaryMethod =
     norm.methods.find((m) => m.id === norm.primaryId) || norm.methods[0] || null;
-  const report = await computeFinancialReports(req.user!.id);
+  const report = await computeFinancialReports(req.user!.id, { from, to, groupBy });
   const myBalance = report.lenderBalances.find((l) => l.lenderId === req.user!.id) || {
     lenderId: req.user!.id,
     completedOrders: 0,
@@ -232,6 +237,10 @@ router.get("/wallet", requireAuth, requirePortalPerm("lender-portal-dashboard"),
 
   res.json({
     commissionPercent: report.commissionPercent,
+    groupBy: report.groupBy,
+    from: report.from,
+    to: report.to,
+    growthSeries: report.growthSeries,
     yetToCredit: myBalance.yetToCredit,
     availableBalance: myBalance.availableBalance,
     totalEarned: myBalance.totalEarned,
@@ -243,6 +252,7 @@ router.get("/wallet", requireAuth, requirePortalPerm("lender-portal-dashboard"),
     payoutMethods: norm.methods,
     primaryPayoutMethodId: norm.primaryId,
     payoutRequests: report.payoutRequests,
+    orders: report.orderReports,
   });
 });
 
