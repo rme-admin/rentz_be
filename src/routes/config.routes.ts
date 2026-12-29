@@ -341,6 +341,30 @@ router.get("/razorpay", requireAuth, requireAdminOrPerm("master-razorpay-edit", 
       ...raw,
       keySecret: (raw.keySecret as string) || "",
       webhookSecret: (raw.webhookSecret as string) || "",
+      testKeyId:
+        (raw.testKeyId as string) ||
+        (!raw.isLiveMode ? (raw.keyId as string) || "" : ""),
+      testKeySecret:
+        (raw.testKeySecret as string) ||
+        (!raw.isLiveMode ? (raw.keySecret as string) || "" : ""),
+      testWebhookSecret:
+        (raw.testWebhookSecret as string) ||
+        (!raw.isLiveMode ? (raw.webhookSecret as string) || "" : ""),
+      testWebhookUrl:
+        (raw.testWebhookUrl as string) ||
+        (!raw.isLiveMode ? (raw.webhookUrl as string) || "" : ""),
+      liveKeyId:
+        (raw.liveKeyId as string) ||
+        (raw.isLiveMode ? (raw.keyId as string) || "" : ""),
+      liveKeySecret:
+        (raw.liveKeySecret as string) ||
+        (raw.isLiveMode ? (raw.keySecret as string) || "" : ""),
+      liveWebhookSecret:
+        (raw.liveWebhookSecret as string) ||
+        (raw.isLiveMode ? (raw.webhookSecret as string) || "" : ""),
+      liveWebhookUrl:
+        (raw.liveWebhookUrl as string) ||
+        (raw.isLiveMode ? (raw.webhookUrl as string) || "" : ""),
       hasKeySecret: Boolean(raw.keySecret),
       hasWebhookSecret: Boolean(raw.webhookSecret),
     },
@@ -354,6 +378,14 @@ router.put("/razorpay", requireAuth, requireAdminOrPerm("master-razorpay-edit", 
       keySecret: z.string().optional().default(""),
       webhookSecret: z.string().optional().default(""),
       webhookUrl: z.string().optional().default(""),
+      testKeyId: z.string().optional().default(""),
+      testKeySecret: z.string().optional().default(""),
+      testWebhookSecret: z.string().optional().default(""),
+      testWebhookUrl: z.string().optional().default(""),
+      liveKeyId: z.string().optional().default(""),
+      liveKeySecret: z.string().optional().default(""),
+      liveWebhookSecret: z.string().optional().default(""),
+      liveWebhookUrl: z.string().optional().default(""),
       isLiveMode: z.boolean(),
       currency: z.string(),
       autoRefundDeposit: z.boolean(),
@@ -362,10 +394,30 @@ router.put("/razorpay", requireAuth, requireAdminOrPerm("master-razorpay-edit", 
 
   const existingRow = await prisma.platformConfig.findUnique({ where: { key: "razorpay_config" } });
   const existingVal = (existingRow?.value as Record<string, unknown> | null) || {};
+  const testKeyId = value.testKeyId.trim() || (!value.isLiveMode ? value.keyId.trim() : String(existingVal.testKeyId || ""));
+  const testKeySecret = value.testKeySecret.trim() || (!value.isLiveMode ? value.keySecret.trim() : "") || String(existingVal.testKeySecret || "");
+  const testWebhookSecret = value.testWebhookSecret.trim() || (!value.isLiveMode ? value.webhookSecret.trim() : "") || String(existingVal.testWebhookSecret || "");
+  const testWebhookUrl = value.testWebhookUrl.trim() || (!value.isLiveMode ? value.webhookUrl.trim() : String(existingVal.testWebhookUrl || ""));
+
+  const liveKeyId = value.liveKeyId.trim() || (value.isLiveMode ? value.keyId.trim() : String(existingVal.liveKeyId || ""));
+  const liveKeySecret = value.liveKeySecret.trim() || (value.isLiveMode ? value.keySecret.trim() : "") || String(existingVal.liveKeySecret || "");
+  const liveWebhookSecret = value.liveWebhookSecret.trim() || (value.isLiveMode ? value.webhookSecret.trim() : "") || String(existingVal.liveWebhookSecret || "");
+  const liveWebhookUrl = value.liveWebhookUrl.trim() || (value.isLiveMode ? value.webhookUrl.trim() : String(existingVal.liveWebhookUrl || ""));
+
   const finalValue = {
     ...value,
-    keySecret: value.keySecret.trim() || String(existingVal.keySecret || ""),
-    webhookSecret: value.webhookSecret.trim() || String(existingVal.webhookSecret || ""),
+    testKeyId,
+    testKeySecret,
+    testWebhookSecret,
+    testWebhookUrl,
+    liveKeyId,
+    liveKeySecret,
+    liveWebhookSecret,
+    liveWebhookUrl,
+    keyId: value.isLiveMode ? liveKeyId : testKeyId,
+    keySecret: (value.isLiveMode ? liveKeySecret : testKeySecret) || value.keySecret.trim() || String(existingVal.keySecret || ""),
+    webhookSecret: (value.isLiveMode ? liveWebhookSecret : testWebhookSecret) || value.webhookSecret.trim() || String(existingVal.webhookSecret || ""),
+    webhookUrl: (value.isLiveMode ? liveWebhookUrl : testWebhookUrl) || value.webhookUrl.trim(),
   };
 
   await prisma.platformConfig.upsert({

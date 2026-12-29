@@ -5,6 +5,15 @@ export interface RazorpayDbConfig {
   keyId: string;
   keySecret: string;
   webhookSecret: string;
+  webhookUrl?: string;
+  testKeyId?: string;
+  testKeySecret?: string;
+  testWebhookSecret?: string;
+  testWebhookUrl?: string;
+  liveKeyId?: string;
+  liveKeySecret?: string;
+  liveWebhookSecret?: string;
+  liveWebhookUrl?: string;
   isLiveMode: boolean;
   currency: string;
   autoRefundDeposit: boolean;
@@ -24,7 +33,16 @@ export async function getRazorpayConfigFromDb(): Promise<RazorpayDbConfig> {
       autoRefundDeposit: true,
     };
   }
-  return row.value as unknown as RazorpayDbConfig;
+  const raw = row.value as unknown as RazorpayDbConfig;
+  const isLive = Boolean(raw.isLiveMode);
+  return {
+    ...raw,
+    keyId: (isLive ? raw.liveKeyId : raw.testKeyId) || raw.keyId || "",
+    keySecret: (isLive ? raw.liveKeySecret : raw.testKeySecret) || raw.keySecret || "",
+    webhookSecret:
+      (isLive ? raw.liveWebhookSecret : raw.testWebhookSecret) || raw.webhookSecret || "",
+    webhookUrl: (isLive ? raw.liveWebhookUrl : raw.testWebhookUrl) || raw.webhookUrl || "",
+  };
 }
 
 function hasRealRazorpayKeys(cfg: RazorpayDbConfig): boolean {
