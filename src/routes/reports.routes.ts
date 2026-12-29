@@ -101,7 +101,6 @@ export async function computeFinancialReports(
   filterLenderId?: string,
   opts?: { from?: string; to?: string; groupBy?: ReportGroupBy }
 ) {
-  const commissionPct = await getLenderCommissionPercent();
   const groupBy: ReportGroupBy = opts?.groupBy || "monthly";
   const fromDate = opts?.from ? new Date(`${opts.from}T00:00:00.000Z`) : undefined;
   const toDate = opts?.to ? new Date(`${opts.to}T23:59:59.999Z`) : undefined;
@@ -115,46 +114,47 @@ export async function computeFinancialReports(
         }
       : {};
 
-  const hubs = await prisma.pickupHub.findMany({ where: { deletedAt: null } });
+  const [commissionPct, hubs, rentals, payoutRequests] = await Promise.all([
+    getLenderCommissionPercent(),
+    prisma.pickupHub.findMany({ where: { deletedAt: null } }),
+    prisma.rentalRequest.findMany({
+      where: {
+        deletedAt: null,
+        ...(filterLenderId ? { item: { ownerId: filterLenderId } } : {}),
+        ...createdAtFilter,
+      },
+      include: {
+        item: {
+          include: {
+            owner: true,
+            pickupHubs: { include: { hub: true } },
+          },
+        },
+        renter: true,
+      },
+      orderBy: { createdAt: "desc" },
+    }),
+    prisma.payoutRequest.findMany({
+      where: {
+        ...(filterLenderId ? { lenderId: filterLenderId } : {}),
+        ...createdAtFilter,
+      },
+      include: {
+        lender: {
+          select: {
+            id: true,
+            firstName: true,
+            lastName: true,
+            email: true,
+            phone: true,
+            lenderType: true,
+          },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+    }),
+  ]);
   const hubsById = new Map(hubs.map((h) => [h.id, h]));
-
-  const rentals = await prisma.rentalRequest.findMany({
-    where: {
-      deletedAt: null,
-      ...(filterLenderId ? { item: { ownerId: filterLenderId } } : {}),
-      ...createdAtFilter,
-    },
-    include: {
-      item: {
-        include: {
-          owner: true,
-          pickupHubs: { include: { hub: true } },
-        },
-      },
-      renter: true,
-    },
-    orderBy: { createdAt: "desc" },
-  });
-
-  const payoutRequests = await prisma.payoutRequest.findMany({
-    where: {
-      ...(filterLenderId ? { lenderId: filterLenderId } : {}),
-      ...createdAtFilter,
-    },
-    include: {
-      lender: {
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          email: true,
-          phone: true,
-          lenderType: true,
-        },
-      },
-    },
-    orderBy: { createdAt: "desc" },
-  });
 
   let totalCompletedRent = 0;
   let totalPlatformRevenue = 0;
