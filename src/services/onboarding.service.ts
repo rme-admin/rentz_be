@@ -59,7 +59,8 @@ export async function sendRegistrationAndSetPasswordNotice(params: {
     }),
     sendSms(
       params.phone,
-      `RentZ: Your registration is complete! Please set your password here: ${setupUrl}`
+      `RentZ: Your registration is complete! Please set your password here: ${setupUrl}`,
+      { eventKey: "WELCOME_SET_PASSWORD", variables: { name: greetingName, link: setupUrl } }
     ),
   ]);
 }

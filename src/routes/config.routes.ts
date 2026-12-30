@@ -1061,6 +1061,19 @@ router.put(
         apiKey: z.string().optional().default(""),
         senderId: z.string().optional().default("RENTZ"),
         templateId: z.string().optional().default(""),
+        templates: z
+          .array(
+            z.object({
+              id: z.string(),
+              eventKey: z.string().min(1),
+              name: z.string().min(1),
+              templateId: z.string().optional().default(""),
+              senderId: z.string().optional(),
+              body: z.string().min(1),
+              isActive: z.boolean().default(true),
+            })
+          )
+          .optional(),
       })
       .parse(req.body);
 
@@ -1068,12 +1081,13 @@ router.put(
     const finalValue = {
       ...incoming,
       apiKey: incoming.apiKey.trim() || existing.apiKey || "",
+      templates: incoming.templates ?? existing.templates,
     };
 
     await prisma.platformConfig.upsert({
       where: { key: "sms_config" },
-      update: { value: finalValue },
-      create: { key: "sms_config", value: finalValue },
+      update: { value: finalValue as object },
+      create: { key: "sms_config", value: finalValue as object },
     });
 
     res.json({

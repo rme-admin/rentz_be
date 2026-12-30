@@ -540,7 +540,8 @@ router.post("/send-mobile-otp", async (req, res) => {
   });
   sendSms(
     normalizedPhone,
-    `RentZ Verification Code: ${code}. Valid for 10 minutes.`
+    `RentZ Verification Code: ${code}. Valid for 10 minutes.`,
+    { eventKey: "OTP_LOGIN", variables: { otp: code } }
   ).catch(() => {});
 
   const existingUser = await prisma.user.findFirst({
