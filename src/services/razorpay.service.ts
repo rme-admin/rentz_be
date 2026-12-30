@@ -75,6 +75,7 @@ export async function createRazorpayOrder(
         amount: amountPaise,
         currency: cfg.currency || "INR",
         receipt: String(receipt || "rz").slice(0, 40),
+        payment_capture: 1,
         ...(notes ? { notes } : {}),
       }),
     });
@@ -181,4 +182,79 @@ export async function createRazorpayRefund(
     amountInr,
     simulated: true,
   };
+}
+
+export async function fetchRazorpayPaymentById(paymentId: string): Promise<{
+  id: string;
+  orderId?: string;
+  status: string;
+  method?: string;
+  amountInr: number;
+  email?: string;
+  contact?: string;
+  captured?: boolean;
+  simulated?: boolean;
+}> {
+  const cfg = await getRazorpayConfigFromDb();
+  if (hasRealRazorpayKeys(cfg) && paymentId.startsWith("pay_")) {
+    const auth = Buffer.from(`${cfg.keyId}:${cfg.keySecret}`).toString("base64");
+    const response = await fetch(
+      `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
+      {
+        headers: {
+          Authorization: `Basic ${auth}`,
+        },
+      }
+    );
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Razorpay lookup failed: ${errText}`);
+    }
+    const p = (await response.json()) as {
+      id: string;
+      order_id?: string;
+      status: string;
+      method?: string;
+      amount: number;
+      email?: string;
+      contact?: string;
+      captured?: boolean;
+    };
+    return {
+      id: p.id,
+      orderId: p.order_id,
+      status: p.status,
+      method: p.method,
+      amountInr: Math.round((p.amount || 0) / 100),
+      email: p.email,
+      contact: p.contact,
+      captured: p.captured,
+    };
+  }
+  return {
+    id: paymentId,
+    status: "captured",
+    method: "upi",
+    amountInr: 0,
+    captured: true,
+    simulated: true,
+  };
+}
+
+export async function captureRazorpayPayment(paymentId: string, amountPaise: number): Promise<boolean> {
+  const cfg = await getRazorpayConfigFromDb();
+  if (!hasRealRazorpayKeys(cfg) || !paymentId.startsWith("pay_")) return false;
+  const auth = Buffer.from(`${cfg.keyId}:${cfg.keySecret}`).toString("base64");
+  const resp = await fetch(
+    `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/capture`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${auth}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ amount: amountPaise, currency: cfg.currency || "INR" }),
+    }
+  );
+  return resp.ok;
 }

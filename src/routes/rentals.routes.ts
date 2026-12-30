@@ -414,7 +414,12 @@ router.post("/", requireAuth, requirePortalPerm("user-portal-booking"), async (r
       ) {
         needsCustomerVerification = true;
       }
-      if (rules.requireForUnverifiedEkyc && !ekyc.digilockerVerified && ekyc.status !== "VERIFIED") {
+      if (
+        rules.requireForUnverifiedEkyc &&
+        !ekyc.digilockerVerified &&
+        ekyc.status !== "VERIFIED" &&
+        ekyc.status !== "APPROVED"
+      ) {
         needsCustomerVerification = true;
       }
       if (!needsCustomerVerification && rules.requireForOverdueOrRejectedHistory) {
@@ -865,10 +870,13 @@ router.patch("/:id/review", requireAuth, async (req, res) => {
 
 router.post("/:id/mark-paid", requireAuth, async (req, res) => {
   const id = String(req.params.id);
-  const { paymentId, method, note } = z
+  const { paymentId, orderId, method, transactionDate, proofUrl, note } = z
     .object({
       paymentId: z.string().optional(),
+      orderId: z.string().optional(),
       method: z.string().optional(),
+      transactionDate: z.string().optional(),
+      proofUrl: z.string().optional(),
       note: z.string().optional(),
     })
     .parse(req.body || {});
@@ -917,8 +925,10 @@ router.post("/:id/mark-paid", requireAuth, async (req, res) => {
         payment: {
           ...existingPayment,
           paymentId: paymentId?.trim() || `MANUAL_${Date.now()}`,
+          orderId: orderId?.trim() || (existingPayment.orderId as string) || undefined,
           method: method?.trim() || "Direct / UPI / Cash (Marked Paid by Admin)",
-          paidAt: new Date().toISOString(),
+          paidAt: transactionDate?.trim() || new Date().toISOString(),
+          proofUrl: proofUrl?.trim() || undefined,
           verifiedByAdmin: true,
           note: note?.trim() || undefined,
         },
